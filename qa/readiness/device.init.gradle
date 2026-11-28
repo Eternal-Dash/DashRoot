@@ -1,0 +1,10 @@
+gradle.beforeProject { p ->
+    p.layout.buildDirectory.set(new File(System.getProperty('java.io.tmpdir'), 'dashroot-readiness-qa/' + p.name))
+    p.pluginManager.withPlugin('com.android.application') {
+        p.extensions.getByName('androidComponents').finalizeDsl { dsl ->
+            dsl.defaultConfig.applicationId = 'com.dashroot.ui.readinessqa'
+            dsl.defaultConfig.testInstrumentationRunner = 'com.dashroot.ui.ReadinessSmoke'
+            dsl.sourceSets.getByName('androidTest').java.srcDir(new File(p.rootProject.projectDir, 'qa/readiness/device'))
+        }
+    }
+}
