@@ -206,6 +206,8 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     var prepared by rememberSaveable { mutableStateOf(false) }
     var returnStep by rememberSaveable { mutableStateOf<String?>(null) }
     var gatePassed by rememberSaveable { mutableStateOf(false) }
+    // 临时 Root 的重启门禁：同一次开机失败过就不再启动执行组件，等用户真的重启。
+    var rootRebootGate by rememberSaveable { mutableStateOf(false) }
     var sidebarCollapsed by rememberSaveable { mutableStateOf(false) }
     val guideReveal = remember { Animatable(0f) }
     val guideClipPath = remember { Path() }
@@ -729,6 +731,18 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                         stepState = "DONE"
                     }
                     JourneyStep.PREPARATION -> {
+                        // 同一次开机只赌一次：布局类失败（W1 未落地 / 被系统杀）之后必须先重启，
+                        // 用系统开机计数验证用户真的重启过，再放行新的尝试。
+                        val blocked = withContext(Dispatchers.IO) { RootAttemptEpoch.needsReboot(context) }
+                        if (blocked) {
+                            operationMessage = "本次开机已尝试过临时 Root 但未成功，请重启设备后再试。"
+                            stepState = "FAILED"
+                            rootRebootGate = true
+                            JournalQueue.enqueue(context) {
+                                it.append("临时 Root 重启门禁：同一次开机内不再重试", "ROOT_GATE")
+                            }
+                            return@LaunchedEffect
+                        }
                         // 进程级任务，结果由下面的 rootRun 观察者落到本步骤状态上；系统版本决定用哪份内置 profile。
                         TempSessionWorker.start(context, gates.rootAttempt, version)
                     }
@@ -1123,6 +1137,17 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 onDismiss = { gates.rebootConfirm = false },
                 onConfirm = { gates.rebootConfirm = false; rebootNow() },
             )
+            if (rootRebootGate) {
+                RootRebootGateDialog(
+                    lastFailure = RootAttemptEpoch.lastFailureMessage(context),
+                    onClose = { rootRebootGate = false },
+                    onVerified = {
+                        rootRebootGate = false
+                        stepState = "READY"
+                        operationMessage = "已确认重启，可以重新开始获取临时 Root。"
+                    },
+                )
+            }
             if (gates.managerGate) {
                 ManagerInstallGate(
                     dark = currentDark,

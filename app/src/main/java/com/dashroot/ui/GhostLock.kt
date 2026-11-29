@@ -198,17 +198,43 @@ internal object GhProfileBin {
             .put("enforce_poll_interval_ms", 100))
         sections.add(Section("execution.consumer").put("max_calls", 1).put("burst_calls", 1))
 
+        val tcpAttempts = doc.secNum("route.tcp_zerocopy", "attempts") ?: 2000L
+        val tcpArmSequence = doc.secNum("route.tcp_zerocopy", "arm_sequence") ?: 16L
+        val tcpHoldIterations = doc.secNum("route.tcp_zerocopy", "post_receive_hold_iterations") ?: 20000L
+        val waiterShift = doc.secNum(routeSection, "waiter_shift") ?: 0L
+        val enterDelayUs = doc.secNum(routeSection, "enter_delay_us") ?: 50000L
+        val routeTimeoutUs = doc.secNum(routeSection, "timeout_us") ?: 200000L
+
         if (routeType == ROUTE_TCP) {
             sections.add(Section("route.tcp_zerocopy")
-                .put("attempts", doc.secNum("route.tcp_zerocopy", "attempts") ?: 2000L)
-                .put("arm_sequence", doc.secNum("route.tcp_zerocopy", "arm_sequence") ?: 16L)
-                .put("post_receive_hold_iterations",
-                    doc.secNum("route.tcp_zerocopy", "post_receive_hold_iterations") ?: 20000L))
+                .put("attempts", tcpAttempts)
+                .put("arm_sequence", tcpArmSequence)
+                .put("post_receive_hold_iterations", tcpHoldIterations))
         } else {
             sections.add(Section(routeSection)
-                .put("waiter_shift", doc.secNum(routeSection, "waiter_shift") ?: 0L)
-                .put("enter_delay_us", doc.secNum(routeSection, "enter_delay_us") ?: 50000L)
-                .put("timeout_us", doc.secNum(routeSection, "timeout_us") ?: 200000L))
+                .put("waiter_shift", waiterShift)
+                .put("enter_delay_us", enterDelayUs)
+                .put("timeout_us", routeTimeoutUs))
+        }
+
+        // 上游 schema 的路由段名是 `routes.*`（复数，见 LSPrivilege docs/kernel_profiles/defaults.md），
+        // 而历史实现一直写 `route.*`（单数）；两套都写，参数才不会在某一版二进制里被静默忽略。
+        // consumer 调用数在上游属于路由段（routes.<route>.consumer_max_calls），不再单独放 execution.consumer。
+        val upstreamRouteSection = "routes." + routeSection.removePrefix("route.")
+        if (routeType == ROUTE_TCP) {
+            sections.add(Section(upstreamRouteSection)
+                .put("attempts", tcpAttempts)
+                .put("arm_sequence", tcpArmSequence)
+                .put("post_receive_hold_iterations", tcpHoldIterations)
+                .put("consumer_max_calls", 1)
+                .put("consumer_burst_calls", 1))
+        } else {
+            sections.add(Section(upstreamRouteSection)
+                .put("waiter_shift", waiterShift)
+                .put("enter_delay_us", enterDelayUs)
+                .put("timeout_us", routeTimeoutUs)
+                .put("consumer_max_calls", 1)
+                .put("consumer_burst_calls", 1))
         }
 
         val releaseBytes = release.toByteArray(StandardCharsets.UTF_8)

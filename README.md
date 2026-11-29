@@ -4,7 +4,7 @@
 
 **面向联想拯救者 Y700 四代 (`TB322FC`) 未解锁 Bootloader 场景的可验证两阶段 KernelSU Root 编排工具**
 
-[![Version](https://img.shields.io/badge/Version-v1.0.0-181918?style=flat-square)](dist/%E4%BA%A4%E4%BB%98%E8%AF%B4%E6%98%8E.md)
+[![Version](https://img.shields.io/badge/Version-v1.0.1-181918?style=flat-square)](dist/%E4%BA%A4%E4%BB%98%E8%AF%B4%E6%98%8E.md)
 [![Package](https://img.shields.io/badge/Package-com.eternal.root-2B2D2B?style=flat-square)](#安装与构建)
 [![Device](https://img.shields.io/badge/Device-TB322FC%20(Y700%20Gen%204)-181918?style=flat-square)](#适配范围与前置条件)
 [![ZUXOS](https://img.shields.io/badge/ZUXOS-1.5.10.183%20~%201.5.10.358-2B2D2B?style=flat-square)](#适配范围与前置条件)
@@ -119,19 +119,30 @@ DashRoot 将高危且繁琐的锁态分区操作拆解为清晰的两阶段向�
 
 更多技术边界与持久化设计详见：[AUTHORIZATION.md](AUTHORIZATION.md) · [PERSISTENCE.md](PERSISTENCE.md)。
 
+### 临时会话重启门禁(v1.0.1)
+
+临时会话建立过程依赖每次开机重新随机化的内核运行环境，部分开机周期下原地重复尝试无法命中，反而会持续消耗内存与进程配额。自 `v1.0.1` 起，临时会话策略调整为**单次开机仅执行一次**：
+
+- **按证据分型处理**：将异常明确区分为环境布局不利(`Write failed`)、被系统终止(内存或进程配额)、本机执行超时与管理器侧异常四类，并给出对应的处理建议；
+- **精准触发重启要求**：仅在环境布局不利或被系统终止时要求重启设备，管理器配置与授权类异常不会误导用户重启；
+- **开机计数强校验**：点击「我已重启，继续」时核验系统开机计数(`Settings.Global.BOOT_COUNT`)，确认计数递增后才放行下一轮尝试；
+- **实时进度反馈**：执行阶段按实际轮次推进进度并展示当前轮次，避免界面长时间停滞造成卡死误判。
+
+未获得 Root 权限前应用无法自行触发设备重启，DashRoot 仅负责状态核验，重启动作始终由用户主动完成。
+
 ---
 
 ## 安装与构建
 
-### 首个正式发布包信息
+### 最新正式发布包信息
 
 | 项目 | 参数 |
 | --- | --- |
-| **版本** | `v1.0.0` (`versionCode 103`) |
+| **版本** | `v1.0.1` (`versionCode 104`) |
 | **包名** | `com.eternal.root` |
-| **文件名** | `DashRoot-1.0.0-release.apk` |
-| **文件体积** | `25,549,064 B` |
-| **APK SHA-256** | `57b636d536864603bfd38dc48e2f040feb60862889e0963281fe3bea996704c8` |
+| **文件名** | `DashRoot-1.0.1-release.apk` |
+| **文件体积** | `25,567,572 B` |
+| **APK SHA-256** | `a02a52d6d2ac218e33a9cb725d70225357a12558d3e35b615b0b89fb2739b512` |
 | **签名证书 SHA-256** | `a442bbc1f231b5cf538deaca9a99ace9d5dfa3ec8d4d7e2567658b35dc81be31` |
 | **系统要求** | Android 8.0+ (`minSdk 26`), `targetSdk 35`, `compileSdk 36` |
 
@@ -142,7 +153,7 @@ DashRoot 将高危且繁琐的锁态分区操作拆解为清晰的两阶段向�
 环境要求：**JDK 17+**、**Android SDK Platform 36**。
 
 ```bash
-# 运行全部单元测试(23 个测试套件 / 107 项用例)
+# 运行全部单元测试(29 个测试套件 / 141 项用例)
 ./gradlew :app:testDebugUnitTest
 
 # 构建 Debug APK
@@ -213,6 +224,6 @@ DashRoot 站在诸多优秀开源项目与社区研究者的肩膀上，在此�
 
 <br />
 
-<sub>✦ DashRoot v1.0.0 · GNU GPL-3.0 ✦</sub>
+<sub>✦ DashRoot v1.0.1 · GNU GPL-3.0 ✦</sub>
 
 </div>

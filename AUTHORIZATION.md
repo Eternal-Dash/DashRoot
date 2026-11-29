@@ -14,6 +14,7 @@
 | `JourneyStep.kt` | 定义稳定的步骤标识(`step_key`)、两阶段顺序以及文件访问/应用授权前置条件。 |
 | `StepScreen.kt` | 根据当前步骤渲染对应页面、进度与页脚操作；仅在当前步骤完成后开放「下一步」。 |
 | `TempSessionPage.kt` / `TempSessionWorker.kt` | 执行内置临时会话组件与内核 profile 校验，逐行记录运行日志并以本轮证据判定结果。 |
+| `RootAttemptEpoch.kt` / `RootRebootGate.kt` / `SessionFailurePolicy.kt` | 管理临时会话单次开机尝试纪元、失败分型策略与基于系统开机计数的重启放行门禁。 |
 | `MainActivity.kt` | 承载整体流程状态机、任务标识(`FlowGates`)与槽位一致性守护；仅在授权步骤响应用户发起的授权核验。 |
 | `RootAuthorization.kt` | 引导打开所选管理器并核验本应用实际获得的权限，处理等待、拒绝、重试与退出。 |
 | `ManagerPackage.kt` / `ManagerGate.kt` | 核验 KernelSU 安装状态、版本号与签名一致性，提供系统确认安装与异常恢复状态机。 |
@@ -34,6 +35,7 @@
 2. `TempSessionWorker` 依据当前设备 `uname -r` 内核构建串匹配 `assets/profiles/gki_*.bin`，全部运行记录写入工作目录日志并按本轮结果判定。
 3. 授权页仅在用户主动点击核验后检查本应用实际权限；管理器明确拒绝时留在本步骤，支持原地重试或手动跳转管理器。
 4. 跨阶段或异常中断恢复后，凡缺少本阶段前置确认的步骤，宿主先回退至对应准备/授权步骤，完成确认后再由用户手动继续。
+5. **临时会话重启门禁(v1.0.1)**：同一开机周期内临时会话失败一次后，再次进入该步骤不再重复拉起执行组件，而是提示重启设备；点击「我已重启，继续」时读取 `Settings.Global.BOOT_COUNT`，计数未递增则不放行。异常分型定义见 `SessionFailurePolicy.kt`，门禁记录保存在应用私有 `root_epoch` 偏好中，与阶段一/二的跨重启标记相互隔离。
 
 ## 文件权限与检查点恢复
 

@@ -174,6 +174,9 @@ internal object TempSessionWorker {
     /** 重试退避基数：第 2 次等 800ms，第 3 次等 1600ms，给系统回收线程与内存留时间。 */
     private const val RETRY_BASE_DELAY_MS = 800L
 
+    /** 被系统杀过一次后的长退避：立即重跑会撞同一堵墙（现场日志里第 2 次只活了 5 秒）。 */
+    private const val KILLED_RETRY_DELAY_MS = 10_000L
+
     /**
      * 会话脚本是不是已经写出终态行。
      *
@@ -186,21 +189,13 @@ internal object TempSessionWorker {
         return TempSessionEvaluator.isScriptSettled(text)
     }
 
-    /** 把执行组件的关键日志映射成粗粒度进度：只看已确认的节点，不猜。 */
-    private fun progressOf(line: String): Float = when {
-        // 具体节点优先；"KernelSU" 这种泛词放在最后，否则会把下面所有分支挡掉。
-        line.contains("KernelSU ready") || line.contains("KernelSU module loaded") -> 0.95f
-        line.contains("module loaded") || line.contains("temporary root ready") -> 0.92f
-        line.contains("[spray] collision") || line.contains("collisions") -> 0.78f
-        line.contains("W3-0") -> 0.66f
-        line.contains("child is root") || line.contains("child uid = 0") -> 0.56f
-        line.contains("PI route done") -> 0.46f
-        line.contains("pselect route done") -> 0.38f
-        line.contains("pselect post-select") -> 0.30f
-        line.contains("[route] creating waiter") -> 0.20f
-        line.contains("prepare_kernel_page") -> 0.10f
-        else -> 0f
-    }
+    /**
+     * 把执行组件的关键日志映射成粗粒度进度，规则见 [sessionProgressOf]。
+     *
+     * 旧实现在这里把 `collisions` 映射成 0.78，而 W1 是 15 轮重试循环、进度又单调取大，
+     * 于是界面第 1 秒跳到 78%、随后 40~55 秒不动，观感等同"卡死"。现改由 W1 轮次驱动。
+     */
+    private fun progressOf(line: String): Float = sessionProgressOf(line, 0f)
 
     /**
      * 与 Manifest 的 <queries> 保持一致：只能看到这几个管理器包。
@@ -274,8 +269,12 @@ internal object TempSessionWorker {
         val succeeded: Boolean,
         val message: String,
         val alreadyRoot: Boolean = false,
-        /** 执行组件真实退出码；137 表示被系统强杀，可作为自动重试的依据。 */
+        /** 归一化后的退出码：124=本机超时，125=用户停止，126=脚本已给终态，137=外部强杀。 */
         val exit: Int? = null,
+        /** 失败分型，决定"重试 / 停下 / 要求重启"。 */
+        val failure: SessionFailure = SessionFailure.NONE,
+        /** 是否由本机 2 分钟截止时间强制结束（此时 exit 一定是 124，不会是 137）。 */
+        val timedOut: Boolean = false,
     )
 
     /** 内核里到底有没有 kernelsu：LOADED / ABSENT / UNKNOWN（读不到就是未知，不当失败）。 */
@@ -321,25 +320,42 @@ internal object TempSessionWorker {
 
         var attempts = 0
         var last: Outcome? = null
+        var requireReboot = false
         while (attempts < MAX_ATTEMPTS) {
             attempts++
-            if (attempts > 1 && !waitBeforeRetry(app, id, attempts)) break
+            if (attempts > 1) {
+                // 被杀过一次可以换一次；换之前先等久一点，给系统回收线程/内存留时间。
+                val delayMs = when (last?.failure) {
+                    SessionFailure.KILLED -> KILLED_RETRY_DELAY_MS
+                    else -> RETRY_BASE_DELAY_MS * (attempts - 1)
+                }
+                if (!waitBeforeRetry(app, attempts, delayMs)) break
+            }
             val outcome = runOnce(app, id, attempts, home, runner, uname, workspace, preset)
             last = outcome
-            // 用户点停止、或失败原因不是「被系统强杀」，都不再重试。
             if (stopRequested) break
-            if (outcome.exit != 137) break
+            when (nextRetryAction(outcome.failure, attempts)) {
+                RetryAction.RETRY -> Unit
+                RetryAction.STOP -> break
+                RetryAction.STOP_AND_REQUIRE_REBOOT -> {
+                    requireReboot = true
+                    break
+                }
+            }
         }
 
         val outcome = last ?: Outcome(false, "已按您的操作停止建立临时会话。")
-        // 三次都被系统强杀时不再用宽松口径放行：否则等于把「界面说成功、实际没装上」原样还回去。
-        val exhausted = outcome.exit == 137 && attempts >= MAX_ATTEMPTS
-        val message = when {
-            exhausted -> "${outcome.message}（已自动重试 ${attempts - 1} 次，仍被系统结束；建议重启设备后再试）"
-            attempts > 1 -> "${outcome.message}（本轮共尝试 $attempts 次）"
-            else -> outcome.message
-        }
-        return outcome.copy(succeeded = if (exhausted) false else outcome.succeeded, message = message)
+        // 门禁记录必须落在"最终结论"上：只有布局类/被杀这类失败才会挡住下一次同开机尝试。
+        RootAttemptEpoch.recordFailure(app, outcome.failure, outcome.message)
+        return outcome.copy(
+            succeeded = if (requireReboot) false else outcome.succeeded,
+            message = sessionOutcomeMessage(
+                base = outcome.message,
+                failure = outcome.failure,
+                attempts = attempts,
+                requireReboot = requireReboot,
+            ),
+        )
     }
 
     /**
@@ -350,9 +366,8 @@ internal object TempSessionWorker {
      *
      * @return false 表示用户在等待期间点了停止。
      */
-    private fun waitBeforeRetry(app: Context, id: String, nextAttempt: Int): Boolean {
-        val delayMs = RETRY_BASE_DELAY_MS * (nextAttempt - 1)
-        log(app, "执行组件被系统结束(137)，${delayMs}ms 后自动重试（第 $nextAttempt/$MAX_ATTEMPTS 次）")
+    private fun waitBeforeRetry(app: Context, nextAttempt: Int, delayMs: Long): Boolean {
+        log(app, "上一次尝试未成功，${delayMs}ms 后自动重试（第 $nextAttempt/$MAX_ATTEMPTS 次）")
         mutable.value = mutable.value.copy(
             running = true,
             message = "第 $nextAttempt/$MAX_ATTEMPTS 次尝试，正在等待系统回收资源…",
@@ -396,7 +411,7 @@ internal object TempSessionWorker {
         val lineLock = Any()
         var lastUiEmitMs = 0L
         var journaledLines = 0
-        val exit = execStreaming(
+        val exec = execStreaming(
             command = buildList {
                 add(runner.absolutePath)
                 add("--load-prebuilt-profile")
@@ -441,10 +456,12 @@ internal object TempSessionWorker {
                 nextUiState?.let { mutable.value = it }
             }
         )
-        log(app, "执行组件退出码: $exit" + when (exit) {
-            STOPPED_EXIT -> "(用户停止)"
-            SETTLED_EXIT -> "(会话脚本已给出终态，结束等待)"
-            137 -> "(SIGKILL：多为子进程数、内存或切后台触发系统限制)"
+        val exit = exec.exit
+        log(app, "执行组件退出码: $exit" + when {
+            exec.timedOut -> "(本机 2 分钟截止，已强制结束)"
+            exit == STOPPED_EXIT -> "(用户停止)"
+            exit == SETTLED_EXIT -> "(会话脚本已给出终态，结束等待)"
+            exit == 137 -> "(SIGKILL：多为子进程数、内存或切后台触发系统限制)"
             else -> ""
         })
 
@@ -455,6 +472,13 @@ internal object TempSessionWorker {
             transcript = transcriptText,
             scriptLog = scriptLog,
             exit = exit,
+            stopRequested = stopRequested,
+        )
+        val failure = classifySessionFailure(
+            transcript = transcriptText,
+            scriptLog = scriptLog,
+            exit = exit,
+            timedOut = exec.timedOut,
             stopRequested = stopRequested,
         )
 
@@ -472,13 +496,15 @@ internal object TempSessionWorker {
             appendLine("跳过(已就绪) : ${eval.alreadyRoot}")
             appendLine("严格判定     : ${eval.confirmed}(放行口径=${eval.succeeded})")
             appendLine("脚本日志名   : ${sessionLog.name}(${scriptLog.length} 字符)")
+            appendLine("失败类型  : ${failure.name}")
+            appendLine("本机超时  : ${exec.timedOut}")
             appendLine("结论      : ${eval.verdict}")
             append("------------------------------")
         }
         writeDossier(workspace, uname, dossier, transcriptText, scriptLog)
         log(app, dossier)
 
-        return Outcome(eval.succeeded, eval.message, eval.alreadyRoot, exit)
+        return Outcome(eval.succeeded, eval.message, eval.alreadyRoot, exit, failure, exec.timedOut)
     }
 
     private fun isImportantRunnerLine(line: String, progressHit: Float): Boolean {
@@ -575,6 +601,8 @@ internal object TempSessionWorker {
      * 完成判据**不看**任何系统探针（历史上就是探针把一个成功的轮次提前掐断了），
      * 只等执行组件自己退出；用户点停止则立刻结束并记 125。
      */
+    private class ExecResult(val exit: Int, val timedOut: Boolean)
+
     private fun execStreaming(
         command: List<String>,
         dir: File,
@@ -582,7 +610,7 @@ internal object TempSessionWorker {
         deadlineMs: Long,
         settled: () -> Boolean,
         onLine: (String) -> Unit,
-    ): Int {
+    ): ExecResult {
         val builder = ProcessBuilder(command).redirectErrorStream(true).directory(dir)
         builder.environment().putAll(environment.associate { it.substringBefore('=') to it.substringAfter('=') })
         val started = builder.start()
@@ -597,7 +625,8 @@ internal object TempSessionWorker {
 
         val deadline = System.currentTimeMillis() + deadlineMs
         var settledEarly = false
-        while (System.currentTimeMillis() < deadline) {
+        var deadlineHit = false
+        while (true) {
             // 谁先到算谁：执行组件自己退出，或者会话脚本写出终态行。
             // 终态行只有脚本真正跑完才会出现，所以不会被系统探针在第 1 秒误触发。
             if (settled()) {
@@ -611,9 +640,13 @@ internal object TempSessionWorker {
                 reader.join(1000)
                 runCatching { started.inputStream.close() }
                 process = null
-                return STOPPED_EXIT
+                return ExecResult(STOPPED_EXIT, timedOut = false)
             }
             if (!started.isAlive) break
+            if (System.currentTimeMillis() >= deadline) {
+                deadlineHit = true
+                break
+            }
             Thread.sleep(200)
         }
         if (started.isAlive) {
@@ -633,12 +666,16 @@ internal object TempSessionWorker {
         reader.join(1500)
         runCatching { started.inputStream.close() }
         process = null
-        return when {
-            stopRequested -> STOPPED_EXIT
-            settledEarly -> SETTLED_EXIT
-            started.isAlive -> TIMEOUT_EXIT
-            else -> runCatching { started.exitValue() }.getOrDefault(TIMEOUT_EXIT)
-        }
+        // 必须在强杀前就知道"这是超时"，否则 destroyForcibly 之后 exitValue() 恒为 137，
+        // 我们自己的 2 分钟截止会被误记成"被系统杀"，还会触发 137 的自动重试路径。
+        val rawExit = runCatching { started.exitValue() }.getOrDefault(-1)
+        val exit = sessionExitCode(
+            stopRequested = stopRequested,
+            settledEarly = settledEarly,
+            timedOut = deadlineHit,
+            rawExit = rawExit,
+        )
+        return ExecResult(exit, timedOut = deadlineHit)
     }
 
     private fun readAll(stream: InputStream): ByteArray {
