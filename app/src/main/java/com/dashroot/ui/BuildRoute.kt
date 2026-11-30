@@ -5,12 +5,12 @@ import java.io.RandomAccessFile
 import java.security.MessageDigest
 
 /**
- * 构建路径判定：
- * - [TWO_STAGE]：原厂 vbmeta 非 AOSP testkey（如 1.5.10.183~358 联想正式签名），
- *   必须走标准两阶段（换旧 ABL + 全套换钥重签 → 重启 → 修补 init_boot + 非链式固化 → 重启）。
- * - [SINGLE_STAGE_AOSP]：当前运行槽提取出的原厂 vbmeta 本身已由 AOSP testkey_rsa4096 签名且验签通过
- *   （覆盖原生信任 AOSP 的早期 A16 固件如 1.5.10.017~138，以及已处于免解 AOSP 信任链的高版本系统），
- *   说明当前激活的锁定 ABL 已信任 testkey_rsa4096，可跳过换 ABL、第一阶段重签与中间重启，
+ * 构建路径判定（无论高版本还是低版本均按未 Root 原厂设备对待，不面向已 Root / 已改链设备开放直通）：
+ * - [TWO_STAGE]：ZUXOS 1.5.10.183 及以上系统（联想正式签名，或任何非原厂 AOSP 信任链固件），
+ *   一律走标准两阶段（换旧 ABL + 全套换钥重签 → 重启 → 修补 init_boot + 非链式固化 → 重启）。
+ * - [SINGLE_STAGE_AOSP]：仅限 ZUXOS 1.5.10.183 以下（004 ~ 182）的早期 Android 16 原厂固件，
+ *   且提取出的原厂 vbmeta 本身由 AOSP testkey_rsa4096 签名并通过全部密码学与子链自检，
+ *   说明当前激活的锁定 ABL 原生信任 testkey_rsa4096，可跳过换 ABL、第一阶段重签与中间重启，
  *   直接修补 init_boot → 非链式重建 vbmeta → 仅写入 init_boot 与 vbmeta → 1 次重启常驻。
  */
 internal enum class BuildRoute(val wireName: String) {
@@ -28,21 +28,34 @@ internal data class AospTrustReport(
 }
 
 /**
- * 单阶段快速直通开关（暂行关闭）：
- * 当前版本集中适配 ZUXOS 1.5.10.183 ~ ZUXOS 1.5.10.358 的标准两阶段流程；
- * 针对 Android 15 及早期 Android 16（无需替换 ABL 与信任链）的快速直通路径已暂行断开，
- * 相关探针与单阶段执行代码完整保留，避免高版本未 Root 设备被误判进入快速流程，待后续重新校准后再启用。
+ * 单阶段直通策略门禁：
+ * - 单阶段直通仅对 ZUXOS 1.5.10.183 以下（004 ~ 182，Android 16）开放；
+ * - ZUXOS 1.5.10.183 及以上系统（即使 vbmeta 为 testkey）或版本未知/非 Android 16，
+ *   一律强制收敛到标准两阶段 [BuildRoute.TWO_STAGE]，防止正常双流程设备被误拐进单流程。
  */
 internal object BuildRoutePolicy {
-    const val SINGLE_STAGE_FAST_TRACK_ENABLED: Boolean = false
+    const val SINGLE_STAGE_FAST_TRACK_ENABLED: Boolean = true
 
-    fun isSingleStageAllowed(flag: Boolean): Boolean = SINGLE_STAGE_FAST_TRACK_ENABLED && flag
+    fun isVersionEligible(zuxosVersion: String?, androidRelease: String? = "16"): Boolean =
+        SINGLE_STAGE_FAST_TRACK_ENABLED && isSingleStageEligibleZuxosVersion(zuxosVersion, androidRelease)
 
-    fun resolve(probe: AospTrustReport): AospTrustReport {
-        if (SINGLE_STAGE_FAST_TRACK_ENABLED || !probe.isSingleStage) return probe
+    fun isSingleStageAllowed(
+        flag: Boolean,
+        zuxosVersion: String?,
+        androidRelease: String? = "16",
+    ): Boolean = flag && isVersionEligible(zuxosVersion, androidRelease)
+
+    fun resolve(
+        probe: AospTrustReport,
+        zuxosVersion: String?,
+        androidRelease: String? = "16",
+    ): AospTrustReport {
+        if (!probe.isSingleStage) return probe
+        if (isVersionEligible(zuxosVersion, androidRelease)) return probe
+        val versionLabel = zuxosVersion?.trim()?.takeIf { it.isNotEmpty() } ?: "未知版本"
         return probe.copy(
             route = BuildRoute.TWO_STAGE,
-            reason = "单阶段直通流程已暂行关闭，统一按标准两阶段执行(探针原始结果：${probe.reason})",
+            reason = "当前系统($versionLabel)不在 1.5.10.183 以下单阶段开放范围内，强制按标准两阶段执行(探针原始结果：${probe.reason})",
         )
     }
 }
@@ -67,7 +80,7 @@ internal object AospTrustProbe {
         evaluate(factoryDir, File(factoryDir, "vbmeta.img"), File(factoryDir, "init_boot.img"), expectedTestkeySha1)
 
     fun evaluate(vbmetaFile: File, initBootFile: File, expectedTestkeySha1: String): AospTrustReport =
-        evaluate(vbmetaFile.parentFile, vbmetaFile, initBootFile, expectedTestkeySha1)
+        evaluate(vbmetaFile.absoluteFile.parentFile, vbmetaFile, initBootFile, expectedTestkeySha1)
 
     private fun evaluate(
         factoryDir: File?,

@@ -429,8 +429,8 @@ private fun AboutStageMatrixCard(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            VerificationBadge("ZUXOS 1.5.10.183 ~ .358", "当前唯一开放的标准两阶段范围", verified = true, Modifier.weight(1f))
-            VerificationBadge("其他版本(A15 / 早期 A16)", "暂未开放，待后续版本扩展", verified = false, Modifier.weight(1f))
+            VerificationBadge("ZUXOS 1.5.10.004 ~ .182", "早期 A16 · 单阶段直通(1 次重启)", verified = true, Modifier.weight(1f))
+            VerificationBadge("ZUXOS 1.5.10.183 ~ .358", "后期 A16 · 标准两阶段(2 次重启)", verified = true, Modifier.weight(1f))
         }
     }
 }
@@ -537,7 +537,7 @@ private fun AboutSpecsCard(device: DetectedDevice, modifier: Modifier = Modifier
         Spacer(Modifier.height(2.dp))
         AboutSpecRow("应用版本", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
         HorizontalDivider(color = P.line)
-        AboutSpecRow("适配版本", "ZUXOS 1.5.10.183 ~ ZUXOS 1.5.10.358")
+        AboutSpecRow("适配版本", "ZUXOS 1.5.10.004 ~ 1.5.10.358(A16 正式版)")
         HorizontalDivider(color = P.line)
         AboutSpecRow("当前设备", "${device.name} · ${device.model}")
         HorizontalDivider(color = P.line)

@@ -75,13 +75,18 @@ internal object FactoryBackupWorker {
                         images.map { MaterialRecord(it.partition, it.filename, it.size, it.sha256) },
                         allowMissingOptional = true,
                     )
-                    // 校验完原厂镜像后保留信任链探测记录，但经 BuildRoutePolicy 统一收敛构建路径
-                    //（单阶段快速直通已暂行断开，避免高版本未 Root 设备被误判进入快速流程）。
+                    // 校验完原厂镜像后执行信任链探测，并按系统版本门禁收敛构建路径：
+                    // 仅 ZUXOS 1.5.10.183 以下（早期 Android 16）且原厂 vbmeta 通过全部密码学自检时开放单阶段直通，
+                    // 183 及以上一律强制标准两阶段，避免正常双流程设备被误拐进单流程。
                     val testkeySha1 = app.assets.open("testkey_rsa4096.pk8").use {
                         AvbResign.sha1Hex(AvbResign.pubBlob(AvbResign.loadKey(it)))
                     }
+                    // 直接以实时设备事实做路线门禁判定，避免依赖调用方传入的历史检查点版本字符串。
+                    val liveVersion = readDeviceFacts().zuxosVersion
                     val trust = BuildRoutePolicy.resolve(
-                        AospTrustProbe.evaluate(File(workspace, ExportSlotTag.FACTORY_DIR), testkeySha1)
+                        probe = AospTrustProbe.evaluate(File(workspace, ExportSlotTag.FACTORY_DIR), testkeySha1),
+                        zuxosVersion = liveVersion,
+                        androidRelease = android.os.Build.VERSION.RELEASE,
                     )
                     val json = JSONObject().put("format", "dashroot-factory-backup-v1")
                         .put("task_id", id).put("running_slot_at_start", slot.label)
@@ -106,7 +111,7 @@ internal object FactoryBackupWorker {
                         it.append(trust.reason, if (trust.isSingleStage) "ROUTE_FAST_TRACK" else "ROUTE_TWO_STAGE")
                     }
                     val routeTail = if (trust.isSingleStage) {
-                        "检测到当前系统已处于 AOSP 信任链(${trust.vbmetaKeySha1.take(12)})，已自动切换为单阶段直通：将跳过换 ABL 与中间重启，直接修补并固化。"
+                        "检测到当前早期 A16 系统原生采用 AOSP 信任链(${trust.vbmetaKeySha1.take(12)})，已自动切换为单阶段直通：将跳过换 ABL 与中间重启，直接修补并固化。"
                     } else {
                         "将按标准两阶段流程继续。"
                     }

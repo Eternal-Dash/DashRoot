@@ -45,11 +45,12 @@ private fun usable(value: String?): String? = value?.trim()?.takeIf {
 
 private val targetModel = Regex("^(?:lenovo[\\s-]+)?tb322fc$", RegexOption.IGNORE_CASE)
 private val zuxosVersionPattern = Regex("(?<![0-9.])[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,4}\\.[0-9]{1,6}(?![0-9.])")
-/** 当前阶段仅开放 ZUXOS 1.5.10.183 ~ ZUXOS 1.5.10.358（Android 16）。 */
+/** 当前开放 Android 16 的 ZUXOS 1.5.10.004 ~ ZUXOS 1.5.10.358（Android 15 暂不放行）。 */
 private val supportedZuxosVersionPattern = Regex("^1\\.5\\.10\\.([0-9]{3})$")
-private const val MIN_SUPPORTED_ZUXOS_PATCH = 183
-private const val MAX_SUPPORTED_ZUXOS_PATCH = 358
-/** 与内置三份 profile 精确对应的内核构建串（保留完整集合，版本范围由下方策略统一收敛）。 */
+internal const val MIN_SUPPORTED_ZUXOS_PATCH = 4
+internal const val TWO_STAGE_MIN_ZUXOS_PATCH = 183
+internal const val MAX_SUPPORTED_ZUXOS_PATCH = 358
+/** 与内置三份 profile 精确对应的内核构建串（覆盖 6.6.89 / 6.6.102 / 6.6.118 三条已验证内核）。 */
 internal val SUPPORTED_KERNEL_RELEASES = setOf(
     "6.6.89-android15-8-g14220ae4ce65-ab13680582-4k",
     "6.6.102-android15-8-g06bc416365ef-ab14559830-4k",
@@ -59,13 +60,24 @@ internal val SUPPORTED_KERNEL_RELEASES = setOf(
 /** 保留原 A16 全系判定辅助函数供后续扩展复用；当前启用范围由 [isSupportedZuxosVersion] 控制。 */
 @Suppress("unused")
 private fun isAndroid16Zuxos(version: String, android: String?): Boolean =
-    version.startsWith("1.5.10.") && (android == null || android == "16")
+    version.trim().startsWith("1.5.10.") && android?.trim() == "16"
 
-/** 当前仅开放 Android 16 的 ZUXOS 1.5.10.183 ~ ZUXOS 1.5.10.358；A15 与早期 A16 暂不放行。 */
+/** 当前开放 Android 16 的 ZUXOS 1.5.10.004 ~ ZUXOS 1.5.10.358；Android 15、缺失系统版本与超出上限版本均不放行。 */
 internal fun isSupportedZuxosVersion(version: String, android: String?): Boolean {
-    if (android != null && android != "16") return false
-    val patch = supportedZuxosVersionPattern.matchEntire(version)?.groupValues?.get(1)?.toIntOrNull() ?: return false
+    if (android?.trim() != "16") return false
+    val patch = supportedZuxosVersionPattern.matchEntire(version.trim())?.groupValues?.get(1)?.toIntOrNull() ?: return false
     return patch in MIN_SUPPORTED_ZUXOS_PATCH..MAX_SUPPORTED_ZUXOS_PATCH
+}
+
+/**
+ * 仅对 1.5.10.183 以下（004 ~ 182）的早期 Android 16 系统开放单阶段直通资格。
+ * 183 及以上系统、缺失 Android 16 标识或异常版本无论 vbmeta 形态如何，一律强制走标准两阶段。
+ */
+internal fun isSingleStageEligibleZuxosVersion(version: String?, android: String? = "16"): Boolean {
+    if (version.isNullOrBlank()) return false
+    if (android?.trim() != "16") return false
+    val patch = supportedZuxosVersionPattern.matchEntire(version.trim())?.groupValues?.get(1)?.toIntOrNull() ?: return false
+    return patch in MIN_SUPPORTED_ZUXOS_PATCH until TWO_STAGE_MIN_ZUXOS_PATCH
 }
 
 /**

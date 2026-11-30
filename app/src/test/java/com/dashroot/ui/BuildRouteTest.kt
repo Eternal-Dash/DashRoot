@@ -189,10 +189,20 @@ class BuildRouteTest {
     }
 
     @Test
-    fun routePolicyClampsSingleStageToStandardTwoStageWhileDisabled() {
-        assertFalse(BuildRoutePolicy.SINGLE_STAGE_FAST_TRACK_ENABLED)
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(false))
+    fun routePolicyAllowsSingleStageOnlyBelow183AndClamps183AndAboveToTwoStage() {
+        assertTrue(BuildRoutePolicy.SINGLE_STAGE_FAST_TRACK_ENABLED)
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.004", "16"))
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.138", "16"))
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.182", "16"))
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(false, "1.5.10.138", "16"))
+
+        // 183 及以上系统（包括已重签成 testkey 的高版本设备）必须强制拒绝单流程
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.183", "16"))
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.259", "16"))
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.358", "16"))
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, null, "16"))
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "未检测到", "16"))
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.138", "15"))
 
         val probeAosp = AospTrustReport(
             route = BuildRoute.SINGLE_STAGE_AOSP,
@@ -200,18 +210,28 @@ class BuildRouteTest {
             vbmetaKeyBits = 4096,
             reason = "probe-aosp",
         )
-        val resolved = BuildRoutePolicy.resolve(probeAosp)
-        assertEquals(BuildRoute.TWO_STAGE, resolved.route)
-        assertFalse(resolved.isSingleStage)
-        assertEquals(testkeySha1, resolved.vbmetaKeySha1)
-        assertEquals(4096, resolved.vbmetaKeyBits)
+        // 183 以下 + 探针通过 → 放行单阶段直通
+        val allowed138 = BuildRoutePolicy.resolve(probeAosp, "1.5.10.138", "16")
+        assertEquals(BuildRoute.SINGLE_STAGE_AOSP, allowed138.route)
+        assertTrue(allowed138.isSingleStage)
 
+        // 183 及以上即使探针命中 testkey（例如免解重签机）→ 强制钳制回标准两阶段
+        for (highVer in listOf("1.5.10.183", "1.5.10.259", "1.5.10.358", null, "")) {
+            val clamped = BuildRoutePolicy.resolve(probeAosp, highVer, "16")
+            assertEquals("版本 $highVer 不得进入单阶段", BuildRoute.TWO_STAGE, clamped.route)
+            assertFalse(clamped.isSingleStage)
+            assertEquals(testkeySha1, clamped.vbmetaKeySha1)
+            assertEquals(4096, clamped.vbmetaKeyBits)
+        }
+
+        // 183 以下但原厂非 AOSP 签名 → 保持标准两阶段
         val probeTwoStage = AospTrustReport(
             route = BuildRoute.TWO_STAGE,
             vbmetaKeySha1 = "deadbeef",
             vbmetaKeyBits = 4096,
             reason = "probe-vendor",
         )
-        assertEquals(probeTwoStage, BuildRoutePolicy.resolve(probeTwoStage))
+        assertEquals(probeTwoStage, BuildRoutePolicy.resolve(probeTwoStage, "1.5.10.138", "16"))
+        assertEquals(probeTwoStage, BuildRoutePolicy.resolve(probeTwoStage, "1.5.10.259", "16"))
     }
 }

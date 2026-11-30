@@ -122,7 +122,11 @@ internal object FinalProductWorker {
         val keySha1 = AvbResign.sha1Hex(AvbResign.pubBlob(key))
         log(app, "testkey 公钥 sha1=" + keySha1)
         if (useFactoryVbmeta) {
-            // 纵深防御：动手重拼前再次确认 FactoryImage/vbmeta.img 确实是已验签的 AOSP testkey 信任链。
+            // 纵深防御：动手重拼前复核系统版本确属 183 以下早期 A16，且 FactoryImage/vbmeta.img 通过 AOSP 信任链自检。
+            val detected = readDeviceFacts()
+            check(BuildRoutePolicy.isVersionEligible(detected.zuxosVersion, android.os.Build.VERSION.RELEASE)) {
+                "单阶段直通仅允许在 ZUXOS 1.5.10.183 以下的早期 Android 16 系统执行，当前系统(${detected.system})已停止。"
+            }
             val trust = AospTrustProbe.evaluate(File(workspace, ExportSlotTag.FACTORY_DIR), keySha1)
             check(trust.isSingleStage) { "单阶段直通复核未通过：${trust.reason}" }
         }

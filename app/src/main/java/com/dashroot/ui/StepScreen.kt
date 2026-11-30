@@ -401,7 +401,7 @@ private fun stepWaitingText(step: JourneyStep): String? = when (step) {
 /** 「本步骤已完成」状态下的固定说明。 */
 private fun stepDoneText(step: JourneyStep, singleStage: Boolean = false): String? = when (step) {
     JourneyStep.EXPORT -> if (singleStage) {
-        "已提取到必要原厂镜像，大小和 SHA-256 回读校验均通过。检测到当前系统已处于 AOSP 信任链，已自动切换为单阶段直通：跳过换 ABL 与中间重启，直接修补并写入固化。"
+        "已提取到必要原厂镜像，大小和 SHA-256 回读校验均通过。检测到当前早期 A16 系统原生采用 AOSP 信任链，已自动切换为单阶段直通：跳过换 ABL 与中间重启，直接修补并写入固化。"
     } else {
         "已提取到必要原厂镜像，大小和 SHA-256 回读校验均通过，将按标准两阶段流程继续。"
     }

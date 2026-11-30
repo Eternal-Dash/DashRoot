@@ -77,48 +77,34 @@ import java.util.Locale
 import kotlin.math.hypot
 
 class MainActivity : ComponentActivity() {
+    private lateinit var highRefresh: HighRefreshController
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureHighRefreshRate()
+        highRefresh = HighRefreshController(this)
+        highRefresh.onCreate()
         setContent { DashRootEntry(savedInstanceState != null) }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        configureHighRefreshRate()
+        highRefresh.onAttachedToWindow()
     }
 
     override fun onResume() {
         super.onResume()
-        configureHighRefreshRate()
+        highRefresh.onResume()
         WorkflowGuard.syncKeepAlive(this)
     }
 
-    @Suppress("DEPRECATION")
-    private fun configureHighRefreshRate() {
-        val w = window ?: return
-        if (Build.VERSION.SDK_INT >= 35) {
-            w.isFrameRatePowerSavingsBalanced = false
-        }
-        if (Build.VERSION.SDK_INT >= 34) {
-            w.setFrameRateBoostOnTouchEnabled(true)
-        }
-        val activeDisplay = if (Build.VERSION.SDK_INT >= 30) {
-            w.decorView.display ?: display
-        } else {
-            windowManager.defaultDisplay
-        } ?: return
-        val currentMode = activeDisplay.mode
-        val bestMode = activeDisplay.supportedModes
-            .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
-            .maxByOrNull { it.refreshRate }
-            ?: return
-        val attrs = w.attributes
-        if (attrs.preferredDisplayModeId != bestMode.modeId || attrs.preferredRefreshRate != bestMode.refreshRate) {
-            attrs.preferredDisplayModeId = bestMode.modeId
-            attrs.preferredRefreshRate = bestMode.refreshRate
-            w.attributes = attrs
-        }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        highRefresh.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun onDestroy() {
+        highRefresh.onDestroy()
+        super.onDestroy()
     }
 }
 
@@ -306,7 +292,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         // 固化镜像（单阶段直通或第二阶段）已写完并重启过：确认当前槽可读且未回退切槽后，再进入最终结果页。
         if (StageProgress.stageTwoComplete(context)) {
             val running = withContext(Dispatchers.IO) { readRunningSlot() }
-            gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(StageProgress.isStageTwoSingleStage(context))
+            gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
+                StageProgress.isStageTwoSingleStage(context),
+                deviceInfo.zuxosVersion,
+                Build.VERSION.RELEASE,
+            )
             val writtenSlot = StageProgress.stageTwoSlot(context)
             if (running.slot == null || writtenSlot == null || running.slot != writtenSlot) {
                 // 写入槽或当前槽未知、或检测到回退到另一槽：保留完成标记与证据，不误判为已完成。
@@ -340,7 +330,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         if (StageProgress.stageTwoPending(context)) {
             val running = withContext(Dispatchers.IO) { readRunningSlot() }
             taskSlotName = running.slot?.label.orEmpty()
-            gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(StageProgress.isStageTwoSingleStage(context))
+            gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
+                StageProgress.isStageTwoSingleStage(context),
+                deviceInfo.zuxosVersion,
+                Build.VERSION.RELEASE,
+            )
             flowName = Flow.RESTART2.name
             pageName = Page.OVERVIEW.name
             progress = 0; stepState = "READY"; gateActive = false; gatePassed = false; prepared = false; returnStep = null
@@ -367,7 +361,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         }
         if (saved != null) {
             val checkpoint = saved.checkpoint
-            gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(checkpoint.singleStage)
+            gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
+                checkpoint.singleStage,
+                deviceInfo.zuxosVersion,
+                Build.VERSION.RELEASE,
+            )
             flowName = (Flow.entries.firstOrNull { it.name == checkpoint.flowName && it != Flow.HOME && it != Flow.COMPLETE } ?: Flow.PREPARE1).name
             val restoredFlow = Flow.valueOf(flowName)
             manager = supportedManager(checkpoint.manager); version = checkpoint.version
@@ -386,7 +384,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             if (restoredFlow == Flow.RUN1 && restoredStep == JourneyStep.EXPORT && backupRun.taskId == gates.backupAttempt && gates.backupAttempt.isNotBlank()) {
                 stepState = if (backupRun.running) "RUNNING" else if (backupRun.succeeded) "DONE" else "READY"
                 if (backupRun.succeeded) {
-                    gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(backupRun.fastTrackAosp)
+                    gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
+                        backupRun.fastTrackAosp,
+                        deviceInfo.zuxosVersion,
+                        Build.VERSION.RELEASE,
+                    )
                     gates.fastTrackNote = backupRun.trustSummary
                 }
             }
@@ -441,7 +443,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             }
             if (stepState == "RUNNING" && activeWorkerSucceeded) {
                 if (currentStep == JourneyStep.EXPORT) {
-                    gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(backupRun.fastTrackAosp)
+                    gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
+                        backupRun.fastTrackAosp,
+                        deviceInfo.zuxosVersion,
+                        Build.VERSION.RELEASE,
+                    )
                     gates.fastTrackNote = backupRun.trustSummary
                 }
                 if (currentStep == JourneyStep.PREPARATION) prepared = true
@@ -661,7 +667,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 val running = withContext(Dispatchers.IO) { readRunningSlot() }
                 deviceInfo = readDeviceFacts().copy(runningSlot = running.slot, slotDescription = running.description)
                 if (!deviceInfo.matchesPlannedRange) {
-                    taskNotice = "当前仅支持联想拯救者 Y700 四代(TB322FC)的 ZUXOS 1.5.10.183 ~ ZUXOS 1.5.10.358 版本。您仍可查看设备信息和导出日志。"
+                    taskNotice = "当前仅支持联想拯救者 Y700 四代(TB322FC)的 ZUXOS 1.5.10.004 ~ ZUXOS 1.5.10.358 版本。您仍可查看设备信息和导出日志。"
                     return@launch
                 }
                 if (running.slot == null) { taskNotice = running.description; return@launch }
@@ -827,7 +833,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             operationMessage = backupRun.message
             if (stepState == "RUNNING" && !backupRun.running) {
                 if (backupRun.succeeded) {
-                    gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(backupRun.fastTrackAosp)
+                    gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
+                        backupRun.fastTrackAosp,
+                        deviceInfo.zuxosVersion,
+                        Build.VERSION.RELEASE,
+                    )
                     gates.fastTrackNote = backupRun.trustSummary
                     stepState = "DONE"
                 } else {
@@ -1183,7 +1193,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 )
             }
             if (unsupportedDialog == 1) AlertDialog(onDismissRequest = { unsupportedDialog = 0 }, modifier = Modifier.dialogEnter(), title = { Text("设备兼容性未确认") },
-                text = { Text("当前版本仅支持联想拯救者 Y700 四代(TB322FC)的 ZUXOS 1.5.10.183 ~ ZUXOS 1.5.10.358。您的设备可能不在适配范围内，但不排除检测出现偏差，请先核对设备型号和系统版本。\n\n您执意继续吗？") },
+                text = { Text("当前版本仅支持联想拯救者 Y700 四代(TB322FC)的 ZUXOS 1.5.10.004 ~ ZUXOS 1.5.10.358。您的设备可能不在适配范围内，但不排除检测出现偏差，请先核对设备型号和系统版本。\n\n您执意继续吗？") },
                 dismissButton = { TextButton(onClick = { unsupportedDialog = 0 }) { Text("否") } },
                 confirmButton = { TextButton(onClick = { unsupportedDialog = 2 }) { Text("是") } })
             if (unsupportedDialog == 2) AlertDialog(onDismissRequest = { unsupportedDialog = 0 }, modifier = Modifier.dialogEnter(), title = { Text("继续前请确认") },
@@ -1670,7 +1680,7 @@ private fun Device(modifier: Modifier, device: DetectedDevice) {
         Spacer(Modifier.height(10.dp))
         Meta("设备状态", when (device.support) {
             DeviceSupport.IN_PLANNED_RANGE -> "标识匹配 · 支持范围内"
-            DeviceSupport.OUTSIDE_PLANNED_RANGE -> "仅支持 1.5.10.183~358"
+            DeviceSupport.OUTSIDE_PLANNED_RANGE -> "仅支持 1.5.10.004~358"
             DeviceSupport.UNDETERMINED -> "未检测到"
         })
     }

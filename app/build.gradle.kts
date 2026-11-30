@@ -14,7 +14,7 @@ val updateDebugCertificate = "a442bbc1f231b5cf538deaca9a99ace9d5dfa3ec8d4d7e2567
 android {
     namespace = "com.dashroot.ui"
     compileSdk = 36
-    defaultConfig { applicationId = "com.eternal.root"; minSdk = 26; targetSdk = 35; versionCode = 104; versionName = "1.0.1" }
+    defaultConfig { applicationId = "com.eternal.root"; minSdk = 26; targetSdk = 35; versionCode = 105; versionName = "1.1.0" }
     // 版本号只有一个来源：defaultConfig.versionName；界面通过 BuildConfig.VERSION_NAME 读取，不在代码里另写死。
     buildFeatures { compose = true; buildConfig = true }
     signingConfigs {

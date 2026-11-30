@@ -144,6 +144,12 @@ internal object FinalWriteWorker {
         check(source.isDirectory) { "FinalProduct 目录不存在，请先完成非链式重签。" }
         val slot = readRunningSlot().slot ?: error("无法确认当前运行槽，已停止")
         val suffix = slot.suffix
+        if (expectedRoute == BuildRoute.SINGLE_STAGE_AOSP) {
+            val detected = readDeviceFacts()
+            check(BuildRoutePolicy.isVersionEligible(detected.zuxosVersion, android.os.Build.VERSION.RELEASE)) {
+                "单阶段直通写入仅允许在 ZUXOS 1.5.10.183 以下的早期 Android 16 系统执行，当前系统(${detected.system})已停止。"
+            }
+        }
 
         val extra = source.listFiles()?.map { it.name }?.filter { it !in FinalProductCheck.FILES && !it.startsWith(".") }
             ?: emptyList()

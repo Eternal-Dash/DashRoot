@@ -2,12 +2,12 @@
 
 # DashRoot
 
-**面向联想拯救者 Y700 四代 (`TB322FC`) 未解锁 Bootloader 场景的可验证两阶段 KernelSU Root 编排工具**
+**面向联想拯救者 Y700 四代 (`TB322FC`) 未解锁 Bootloader 场景的可验证 KernelSU Root 编排工具**
 
-[![Version](https://img.shields.io/badge/Version-v1.0.1-181918?style=flat-square)](dist/%E4%BA%A4%E4%BB%98%E8%AF%B4%E6%98%8E.md)
+[![Version](https://img.shields.io/badge/Version-v1.1.0-181918?style=flat-square)](dist/%E4%BA%A4%E4%BB%98%E8%AF%B4%E6%98%8E.md)
 [![Package](https://img.shields.io/badge/Package-com.eternal.root-2B2D2B?style=flat-square)](#安装与构建)
 [![Device](https://img.shields.io/badge/Device-TB322FC%20(Y700%20Gen%204)-181918?style=flat-square)](#适配范围与前置条件)
-[![ZUXOS](https://img.shields.io/badge/ZUXOS-1.5.10.183%20~%201.5.10.358-2B2D2B?style=flat-square)](#适配范围与前置条件)
+[![ZUXOS](https://img.shields.io/badge/ZUXOS-1.5.10.004%20~%201.5.10.358-2B2D2B?style=flat-square)](#适配范围与前置条件)
 [![License](https://img.shields.io/badge/License-GNU%20GPL--3.0-181918?style=flat-square)](LICENSE)
 
 [核心特性](#核心特性) · [适配范围](#适配范围与前置条件) · [两阶段流程](#两阶段完整流程) · [安全护栏](#安全护栏与兜底机制) · [安装与构建](#安装与构建) · [上游致谢](#致谢与上游开源项目) · [免责声明](#风险与免责声明)
@@ -37,11 +37,12 @@
 | 检查项 | 当前版本支持口径 |
 | --- | --- |
 | **目标机型** | 联想拯救者 Y700 四代 (`TB322FC`) |
-| **系统版本** | `ZUXOS 1.5.10.183` ~ `ZUXOS 1.5.10.358` (Android 16，已覆盖下界/中段/上界实机验证) |
+| **系统版本** | `ZUXOS 1.5.10.004` ~ `ZUXOS 1.5.10.358` (覆盖所有 Android 16 **正式版**；`063 / 138 / 183 / 259 / 358` 已真机实测，`004 ~ 138` 早期正式版均已核验同核与原生 AOSP 信任链) |
+| **执行路径分流** | `1.5.10.004 ~ 1.5.10.182` 原生 AOSP 早期正式版自动走**单阶段直通**(1 次重启，不改动 ABL)；`1.5.10.183 ~ 1.5.10.358` 一律强制走**标准两阶段**(2 次重启)，杜绝高版本误入单阶段 |
 | **Bootloader 状态** | 未解锁 (Locked Bootloader) |
-| **系统完整性** | 原厂分区未被修改、当前未处于非常规 Root 状态 |
+| **系统完整性** | 原厂分区未被修改、当前未 Root(无论高低版本均按未 Root 原厂设备处理) |
 | **内置配套管理器** | KernelSU `v3.3.1` (`me.weishu.kernelsu`, `versionCode 32680`) |
-| **暂不支持** | 其他机型、Android 15 及更早的 Android 16 固件版本、已自行改动分区的设备 |
+| **暂不支持** | 其他机型、Android 15(`1.1.x` / `1.5.02.x`)、非正式版或超出 `.358` 上限的版本、已自行改动分区的设备 |
 
 ---
 
@@ -138,11 +139,11 @@ DashRoot 将高危且繁琐的锁态分区操作拆解为清晰的两阶段向�
 
 | 项目 | 参数 |
 | --- | --- |
-| **版本** | `v1.0.1` (`versionCode 104`) |
+| **版本** | `v1.1.0` (`versionCode 105`) |
 | **包名** | `com.eternal.root` |
-| **文件名** | `DashRoot-1.0.1-release.apk` |
-| **文件体积** | `25,567,572 B` |
-| **APK SHA-256** | `a02a52d6d2ac218e33a9cb725d70225357a12558d3e35b615b0b89fb2739b512` |
+| **文件名** | `DashRoot-1.1.0-release.apk` |
+| **文件体积** | `25,571,660 B` |
+| **APK SHA-256** | `db47a49ea13202c0ab5ad64478c2a4ec40cfcbb8fe21e149fa29252012a3cacb` |
 | **签名证书 SHA-256** | `a442bbc1f231b5cf538deaca9a99ace9d5dfa3ec8d4d7e2567658b35dc81be31` |
 | **系统要求** | Android 8.0+ (`minSdk 26`), `targetSdk 35`, `compileSdk 36` |
 
@@ -153,7 +154,7 @@ DashRoot 将高危且繁琐的锁态分区操作拆解为清晰的两阶段向�
 环境要求：**JDK 17+**、**Android SDK Platform 36**。
 
 ```bash
-# 运行全部单元测试(29 个测试套件 / 141 项用例)
+# 运行全部单元测试(30 个测试套件 / 146 项用例)
 ./gradlew :app:testDebugUnitTest
 
 # 构建 Debug APK
@@ -224,6 +225,6 @@ DashRoot 站在诸多优秀开源项目与社区研究者的肩膀上，在此�
 
 <br />
 
-<sub>✦ DashRoot v1.0.1 · GNU GPL-3.0 ✦</sub>
+<sub>✦ DashRoot v1.1.0 · GNU GPL-3.0 ✦</sub>
 
 </div>

@@ -33,7 +33,7 @@ internal data class OnboardingDeviceVerification(val device: DetectedDevice, val
     val passed get() = !checking && device.matchesPlannedRange && device.runningSlot != null
     val failure get() = when {
         checking || passed -> null
-        device.support == DeviceSupport.OUTSIDE_PLANNED_RANGE -> "当前仅支持 TB322FC 的 ZUXOS 1.5.10.183 ~ ZUXOS 1.5.10.358，您的设备型号或系统版本超出适配范围。"
+        device.support == DeviceSupport.OUTSIDE_PLANNED_RANGE -> "当前仅支持 TB322FC 的 ZUXOS 1.5.10.004 ~ ZUXOS 1.5.10.358，您的设备型号或系统版本超出适配范围。"
         device.support == DeviceSupport.UNDETERMINED -> "未能确认设备型号或系统版本。"
         else -> "未能确认运行槽。"
     }

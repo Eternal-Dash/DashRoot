@@ -46,36 +46,34 @@ class DeviceDetectionTest {
         assertTrue(result.matchesPlannedRange)
     }
 
-    @Test fun kernelReleaseMatchUnlocksOnly183To358AndKeepsAndroid15AndEarlyA16Gated() {
+    @Test fun kernelReleaseMatchUnlocks004To358AndKeepsAndroid15AndOutOfRangeGated() {
         val k89 = "6.6.89-android15-8-g14220ae4ce65-ab13680582-4k"
         val k102 = "6.6.102-android15-8-g06bc416365ef-ab14559830-4k"
         val k118 = "6.6.118-android15-8-g350f378eb496-ab14943902-4k"
 
-        // 仅 ZUXOS 1.5.10.183 ~ 1.5.10.358（Android 16）且命中受支持内核的版本放行
+        // 早期 Android 16（1.5.10.004 ~ 1.5.10.182）命中受支持内核的版本放行
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.004_ST").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.017_ST").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.063_ST").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.086_ST").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.096_ST").copy(kernelRelease = k102)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.112_ST").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.117_ST").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.138_ST").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.182_ST").copy(kernelRelease = k102)).matchesPlannedRange)
+
+        // 后期 Android 16（1.5.10.183 ~ 1.5.10.358）继续放行
         assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.183_ST").copy(kernelRelease = k102)).matchesPlannedRange)
         assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.229_ST").copy(kernelRelease = k118)).matchesPlannedRange)
         assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.259_ST").copy(kernelRelease = k118)).matchesPlannedRange)
         assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.358_ST").copy(kernelRelease = k118)).matchesPlannedRange)
         assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.183_ST")).matchesPlannedRange)
 
-        // 早期 Android 16（1.5.10.017~182）暂行断开，即使内核命中也不放行
+        // 低于下限（< 004）与超出上限（> 358）均拦下
         assertEquals(
             DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.5.10.063_ST").copy(kernelRelease = k89)).support,
+            detectDevice(fields(display = "ZUXOS_1.5.10.003_ST").copy(kernelRelease = k89)).support,
         )
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.5.10.096_ST").copy(kernelRelease = k102)).support,
-        )
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.5.10.138_ST").copy(kernelRelease = k89)).support,
-        )
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.5.10.182_ST").copy(kernelRelease = k102)).support,
-        )
-        // 超出上限（> 358）同样拦下
         assertEquals(
             DeviceSupport.OUTSIDE_PLANNED_RANGE,
             detectDevice(fields(display = "ZUXOS_1.5.10.359_ST").copy(kernelRelease = k118)).support,
@@ -87,10 +85,36 @@ class DeviceDetectionTest {
             detectDevice(fields(display = "ZUXOS_1.5.02.153_ST", android = "15").copy(kernelRelease = k89)).support,
         )
 
-        // 未知新内核即使版本号在 183~358 范围内也必须拦下
+        // 未知新内核即使版本号在 004~358 范围内也必须拦下
         val mismatchedKernel = detectDevice(
             fields(display = "ZUXOS_1.5.10.358_ST").copy(kernelRelease = "6.6.120-android15-8-g000000000000-ab99999999-4k")
         )
         assertEquals(DeviceSupport.OUTSIDE_PLANNED_RANGE, mismatchedKernel.support)
+    }
+
+    @Test fun singleStageEligibilityIsStrictlyBelow183OnAndroid16() {
+        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.004", "16"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.017", "16"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.096", "16"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.138", "16"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.182", "16"))
+
+        // 183 及以上一律不可进入单阶段直通，防止正常双流程或已重签高版本被误拐
+        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.183", "16"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.229", "16"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.259", "16"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.358", "16"))
+
+        // 低于下限、非 Android 16、缺失 Android 16 标识或异常版本一律拒绝（fail-closed）
+        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.003", "16"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.138", "15"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.138", null))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.138", ""))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.5.02.153", "15"))
+        assertFalse(isSingleStageEligibleZuxosVersion(null, "16"))
+        assertFalse(isSingleStageEligibleZuxosVersion("", "16"))
+        assertFalse(isSingleStageEligibleZuxosVersion("未检测到", "16"))
+        assertFalse(isSupportedZuxosVersion("1.5.10.138", null))
+        assertTrue(isSupportedZuxosVersion(" 1.5.10.138 ", " 16 "))
     }
 }
