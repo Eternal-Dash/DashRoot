@@ -76,10 +76,11 @@ class GhostLockProfileTest {
         assertTrue(failed)
     }
 
-    /** 内置 A16 全系三份 profile（6.6.89 / 6.6.102 / 6.6.118）均必须携带精确内核串与 select_stack 路由。 */
+    /** 内置四份 profile（A15 的 6.6.56 与 A16 的 6.6.89 / 6.6.102 / 6.6.118）均必须携带精确内核串与 select_stack 路由。 */
     @Test
     fun bundledProfilesCarryTheTabletKernelRelease() {
         val expectedByFile = mapOf(
+            "gki_6.6.56_ab12829524.bin" to "6.6.56-android15-8-g38447e018c92-ab12829524-4k",
             "gki_6.6.89_ab13680582.bin" to "6.6.89-android15-8-g14220ae4ce65-ab13680582-4k",
             "gki_6.6.102_ab14559830.bin" to "6.6.102-android15-8-g06bc416365ef-ab14559830-4k",
             "gki_6.6.118_ab14943902.bin" to "6.6.118-android15-8-g350f378eb496-ab14943902-4k",

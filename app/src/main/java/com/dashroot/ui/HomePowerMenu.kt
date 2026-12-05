@@ -207,8 +207,8 @@ internal fun HomePowerMenu(enabled: Boolean, onSelect: suspend (HomeRebootMode) 
                     Text("需要 Root 授权", color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         when {
-                            managerUnavailable -> "无法打开 KernelSU。请手动打开管理器并给 DashRoot 授权，然后回来点「再次检测」。"
-                            issueNow == RootCheck.TIMED_OUT -> "本次检测超时。确认 KernelSU 已授权后可以再检测一次。"
+                            managerUnavailable -> "无法打开 Root 管理器。请手动打开已安装的管理器并给 DashRoot 授权，然后回来点「再次检测」。"
+                            issueNow == RootCheck.TIMED_OUT -> "本次检测超时。确认 Root 管理器已授权后可以再检测一次。"
                             else -> "重启设备需要 Root 授权。可以跳到管理器授权，也可以稍后重试。"
                         },
                         color = palette.sub, fontSize = 13.sp, lineHeight = 20.sp,
@@ -218,7 +218,8 @@ internal fun HomePowerMenu(enabled: Boolean, onSelect: suspend (HomeRebootMode) 
                     }
                     Spacer(Modifier.height(2.dp))
                     PillButton("去授权", style = PillStyle.Filled) {
-                        managerUnavailable = !launchRootManager(context, "KernelSU")
+                        val launched = ManagerCatalog.enabledSpecs.any { launchRootManager(context, it.legacyKey) }
+                        managerUnavailable = !launched
                     }
                     PillButton("再次检测", style = PillStyle.Tonal) {
                         pending?.let { execute(it) }

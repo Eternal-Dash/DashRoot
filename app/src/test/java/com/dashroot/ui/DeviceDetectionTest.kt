@@ -79,7 +79,60 @@ class DeviceDetectionTest {
             detectDevice(fields(display = "ZUXOS_1.5.10.359_ST").copy(kernelRelease = k118)).support,
         )
 
-        // Android 15 (1.5.02.153) 即使同为 6.6.89 核，也暂不放行
+        // Android 15 的 ZUXOS 1.1.10.043 ~ 1.1.11.263（命中 6.6.56 / 6.6.89 核）放行
+        val k56 = "6.6.56-android15-8-g38447e018c92-ab12829524-4k"
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.10.043_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.043_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.044_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.073_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.076_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.120_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.187_ST", android = "15").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.188_ST", android = "15").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.202_ST", android = "15").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.263_ST", android = "15").copy(kernelRelease = k89)).matchesPlannedRange)
+        assertTrue(
+            detectDevice(
+                fields(display = "unknown", android = "15").copy(
+                    fingerprint = "Lenovo/TB322FC_PRC/TB322FC:15/AQ3A.250129.001/ZUXOS_1.1.10.043_250501_PRC:user/release-keys",
+                    kernelRelease = k56,
+                )
+            ).matchesPlannedRange
+        )
+        assertTrue(
+            detectDevice(
+                fields(display = "unknown", android = "15").copy(
+                    fingerprint = "Lenovo/TB322FC_PRC/TB322FC:15/AQ3A.250129.001/ZUXOS_1.1.11.202_250919_PRC:user/release-keys",
+                    kernelRelease = k89,
+                )
+            ).matchesPlannedRange
+        )
+
+        // 低于下限（1.1.10.042 / 1.1.09.999）、超出上限（1.1.11.264 / 1.1.12.001）、1.5.02.153 以及未知旧核均不放行
+        assertEquals(
+            DeviceSupport.OUTSIDE_PLANNED_RANGE,
+            detectDevice(fields(display = "ZUXOS_1.1.10.042_ST", android = "15").copy(kernelRelease = k56)).support,
+        )
+        assertEquals(
+            DeviceSupport.OUTSIDE_PLANNED_RANGE,
+            detectDevice(fields(display = "ZUXOS_1.1.09.999_ST", android = "15").copy(kernelRelease = k56)).support,
+        )
+        assertEquals(
+            DeviceSupport.OUTSIDE_PLANNED_RANGE,
+            detectDevice(fields(display = "ZUXOS_1.1.11.264_ST", android = "15").copy(kernelRelease = k89)).support,
+        )
+        assertEquals(
+            DeviceSupport.OUTSIDE_PLANNED_RANGE,
+            detectDevice(fields(display = "ZUXOS_1.1.12.001_ST", android = "15").copy(kernelRelease = k89)).support,
+        )
+        assertEquals(
+            DeviceSupport.OUTSIDE_PLANNED_RANGE,
+            detectDevice(
+                fields(display = "ZUXOS_1.1.10.043_ST", android = "15").copy(
+                    kernelRelease = "6.6.55-android15-8-g000000000000-ab00000000-4k"
+                )
+            ).support,
+        )
         assertEquals(
             DeviceSupport.OUTSIDE_PLANNED_RANGE,
             detectDevice(fields(display = "ZUXOS_1.5.02.153_ST", android = "15").copy(kernelRelease = k89)).support,
@@ -98,6 +151,21 @@ class DeviceDetectionTest {
         assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.096", "16"))
         assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.138", "16"))
         assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.182", "16"))
+
+        // Android 15 1.1.10.043 ~ 1.1.11.263 具备单阶段直通资格
+        assertTrue(isSingleStageEligibleZuxosVersion("1.1.10.043", "15"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.044", "15"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.073", "15"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.120", "15"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.188", "15"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.202", "15"))
+        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.263", "15"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.1.10.042", "15"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.1.11.264", "15"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.1.10.043", "16"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.1.10.043", null))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.1.11.202", "16"))
+        assertFalse(isSingleStageEligibleZuxosVersion("1.1.11.202", null))
 
         // 183 及以上一律不可进入单阶段直通，防止正常双流程或已重签高版本被误拐
         assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.183", "16"))

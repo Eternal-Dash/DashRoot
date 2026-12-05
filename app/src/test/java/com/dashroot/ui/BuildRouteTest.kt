@@ -194,6 +194,16 @@ class BuildRouteTest {
         assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.004", "16"))
         assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.138", "16"))
         assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.182", "16"))
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.10.043", "15"))
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.044", "15"))
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.073", "15"))
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.120", "15"))
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.188", "15"))
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.202", "15"))
+        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.263", "15"))
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.10.042", "15"))
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.264", "15"))
+        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.02.153", "15"))
         assertFalse(BuildRoutePolicy.isSingleStageAllowed(false, "1.5.10.138", "16"))
 
         // 183 及以上系统（包括已重签成 testkey 的高版本设备）必须强制拒绝单流程

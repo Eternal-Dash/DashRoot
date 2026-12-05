@@ -47,7 +47,6 @@ internal object KsuPatchWorker {
     const val OUT_DIR = "PatchedImage"
     const val OUT_NAME = "init_boot.img"
     private const val PARTITION = "init_boot"
-    private const val KSUD_ASSET = "libksud.so"
 
     // 必须是 androidN-<major>.<minor>；像 android15-8 这种是构建号，不是 KMI。
     private val KMI_LINE = Regex("android\\d+-\\d+\\.\\d+")
@@ -68,14 +67,19 @@ internal object KsuPatchWorker {
     }
 
     @Synchronized
-    fun start(context: Context, taskId: String) {
+    fun start(
+        context: Context,
+        taskId: String,
+        spec: ManagerSpec = ManagerCatalog.default,
+        policy: KsudPolicy = defaultPolicyFor(spec),
+    ) {
         if (mutable.value.taskId == taskId) return
         check(!mutable.value.running) { "上一轮修补仍在进行" }
         val app = context.applicationContext
-        mutable.value = PatchRun(taskId, running = true, message = "正在准备修补", progress = 0f)
+        mutable.value = PatchRun(taskId, running = true, message = "正在准备修补(${spec.displayName})", progress = 0f)
         job = scope.launch {
             try {
-                run(app, taskId)
+                run(app, taskId, spec, policy)
             } catch (cancelled: CancellationException) {
                 mutable.value = PatchRun(taskId, message = "修补已停止。")
                 JournalQueue.enqueue(app) { it.append("用户停止了管理器镜像修补。", "KSUpatch_STOP") }
@@ -88,21 +92,51 @@ internal object KsuPatchWorker {
         }
     }
 
+    internal fun defaultPolicyFor(spec: ManagerSpec): KsudPolicy = when (spec.kind) {
+        ManagerKind.KERNELSU -> KsudPolicy.INSTALLED_THEN_BUNDLED
+        ManagerKind.SUKISU_NOVA -> KsudPolicy.INSTALLED_ONLY
+    }
+
     @Synchronized
     fun cancel() {
         job?.cancel()
     }
 
-    private suspend fun run(app: Context, id: String) = withContext(Dispatchers.IO) {
+    private suspend fun run(
+        app: Context,
+        id: String,
+        spec: ManagerSpec,
+        policy: KsudPolicy,
+    ) = withContext(Dispatchers.IO) {
         val workspace = WorkspacePaths.prepare(app)
         val src = File(workspace, SRC_REL)
         check(src.isFile && src.length() > 0) { "FactoryImage 里缺少 init_boot.img，请先完成提取。" }
         val outDir = File(workspace, OUT_DIR)
         check(outDir.isDirectory || outDir.mkdirs()) { "无法创建 PatchedImage 目录" }
-        val ksud = File(app.applicationInfo.nativeLibraryDir, KSUD_ASSET)
-        check(ksud.isFile) { "内置 ksud 缺失(" + ksud.absolutePath + ")" }
+        val resolution = when (
+            val result = AndroidKsudLocator.locate(
+                context = app,
+                spec = spec,
+                policy = policy,
+                allowPrAndCustomSigner = true,
+            )
+        ) {
+            is KsudResolution.Found -> result
+            is KsudResolution.NotFound -> {
+                val installedNow = inspectManager(app, spec).status != ManagerInstallStatus.MISSING
+                val hint = if (installedNow) {
+                    "已检测到 ${spec.displayName}，但未能识别其配套修补组件(可能为高版本结构变化或系统限制读取)，可尝试换用内置正式版后重试"
+                } else {
+                    "未找到已安装的 ${spec.displayName} 配套修补工具，请先安装 ${spec.displayName} 后重试"
+                }
+                error("$hint(${result.reasons.joinToString(" | ")})")
+            }
+        }
+        val located = resolution.located
+        val ksud = located.file
         log(app, "源：" + SRC_REL + "(" + src.length() + " B，sha256=" + sha256(src).take(16) + ")")
-        log(app, "内置 ksud：" + ksud.absolutePath + "(sha256=" + sha256(ksud).take(16) + ")")
+        log(app, "ksud ${located.source} ${ksud.absolutePath} (sha256=${located.sha256.take(16)})")
+        resolution.diagnostics.forEach { log(app, it) }
 
         // 清掉上一轮的产物，避免"最新文件"把旧镜像当成本轮结果。
         outDir.listFiles()?.forEach { stale ->
@@ -141,9 +175,17 @@ internal object KsuPatchWorker {
         check(target.length() > 0) { "产物为空文件" }
         check(outSha != srcSha) { "产物与源完全一致，补丁没有生效，已停止" }
 
-        writeReport(workspace, id, kmi, src, target, srcSha, outSha, sha256(ksud))
+        writeReport(workspace, id, kmi, src, target, srcSha, outSha, spec, located)
+        val fallbackNote = if (
+            located.source == KsudSource.BUNDLED &&
+            inspectManager(app, spec).status == ManagerInstallStatus.VERSION_NEWER
+        ) {
+            "；未能调用已装高版本组件，已回退内置配套版修补，重启后如提示内核较旧请留意"
+        } else {
+            ""
+        }
         val message = "已完成修补：" + OUT_DIR + "/" + OUT_NAME + "(" + target.length() + " B，" +
-            (if (kmi.isBlank()) "ksud 自选 KMI" else "KMI " + kmi) + ")。"
+            (if (kmi.isBlank()) "ksud 自选 KMI" else "KMI " + kmi) + fallbackNote + ")。"
         mutable.value = PatchRun(id, succeeded = true, message = message, progress = 1f, kmi = kmi)
         JournalQueue.enqueue(app) { it.append(message, "KSUpatch_OK") }
     }
@@ -234,7 +276,7 @@ internal object KsuPatchWorker {
 
     private fun writeReport(
         workspace: File, id: String, kmi: String, src: File, out: File,
-        srcSha: String, outSha: String, ksudSha: String,
+        srcSha: String, outSha: String, spec: ManagerSpec, located: LocatedKsud,
     ) {
         runCatching {
             val dir = File(workspace, "报告")
@@ -251,7 +293,13 @@ internal object KsuPatchWorker {
                 .put("output_bytes", out.length())
                 .put("kmi", if (kmi.isBlank()) "ksud-auto" else kmi)
                 .put("partition", PARTITION)
-                .put("ksud_sha256", ksudSha)
+                .put("ksud_sha256", located.sha256)
+                .put("manager_id", spec.id)
+                .put("ksud_source", located.source.name.lowercase())
+                .apply {
+                    located.managerPackage?.let { put("manager_package", it) }
+                    located.managerVersionCode?.let { put("manager_version_code", it) }
+                }
             val target = File(dir, "ksu-patch.json")
             val tmp = File(dir, ".ksu-patch.tmp")
             FileOutputStream(tmp).use { stream ->

@@ -77,53 +77,87 @@ internal data class ManagerGateCopy(
 )
 
 /** 根据检测结果生成精准的标题、状态徽章与兼容性说明（纯函数，便于单元测试）。 */
-internal fun managerGateCopy(inspection: ManagerInspection): ManagerGateCopy = when (inspection.status) {
-    ManagerInstallStatus.MISSING -> ManagerGateCopy(
-        badge = "未安装",
-        title = "需要先安装 KernelSU",
-        body = "您的设备尚未安装 KernelSU 管理器。请通过系统安装界面安装内置正式版 v$BUILTIN_MANAGER_VERSION，完成后返回本应用即可继续。",
-        primaryInstallLabel = "安装内置 KernelSU v$BUILTIN_MANAGER_VERSION",
-    )
-    ManagerInstallStatus.VERSION_OLDER -> ManagerGateCopy(
-        badge = "版本偏低",
-        title = "建议升级 KernelSU 版本",
-        body = "检测到已安装 ${inspection.installedDisplay}，低于本应用内置配套的 v$BUILTIN_MANAGER_VERSION ($BUILTIN_MANAGER_CODE)。低版本管理器可能与本轮补丁不兼容，推荐直接覆盖升级；如确认可用，也可沿用当前版本继续。",
-        primaryInstallLabel = "升级至内置 KernelSU v$BUILTIN_MANAGER_VERSION",
-    )
-    ManagerInstallStatus.VERSION_NEWER -> ManagerGateCopy(
-        badge = "版本较新",
-        title = "已安装较新版本 KernelSU",
-        body = "检测到已安装 ${inspection.installedDisplay}，高于内置配套的 v$BUILTIN_MANAGER_VERSION ($BUILTIN_MANAGER_CODE)。系统会阻止直接降级覆盖；您可以先沿用当前版本继续，若后续出现异常，请先手动卸载后再回来安装内置版本。",
-        primaryInstallLabel = "安装内置 KernelSU v$BUILTIN_MANAGER_VERSION",
-    )
-    ManagerInstallStatus.SIGNATURE_MISMATCH -> ManagerGateCopy(
-        badge = if (inspection.signerTrusted == false) "签名不同" else "签名未核验",
-        title = if (inspection.signerTrusted == false) "KernelSU 签名与内置版不一致" else "未能核验 KernelSU 签名",
-        body = if (inspection.signerTrusted == false) {
-            "已安装的 ${inspection.installedDisplay} 签名与内置正式版不同(可能为第三方编译或测试签)，系统会阻止直接覆盖安装。如需换用内置版，请先卸载旧版后再点下方重新检查。"
-        } else {
-            "检测到已安装 ${inspection.installedDisplay}，但系统未返回签名信息，无法确认是否与内置正式版一致。您可以直接继续，或卸载后再安装内置正式版。"
-        },
-        primaryInstallLabel = "安装内置 KernelSU v$BUILTIN_MANAGER_VERSION",
-    )
-    ManagerInstallStatus.PR_VARIANT -> ManagerGateCopy(
-        badge = "PR 测试版",
-        title = "检测到 KernelSU PR 测试版",
-        body = "当前检测到的是 ${inspection.installedDisplay}，属于测试分支包，未做本轮配套核验。建议安装内置正式版 KernelSU v$BUILTIN_MANAGER_VERSION；如果您熟悉该测试版并确认兼容，也可继续使用当前版本。",
-        primaryInstallLabel = "安装内置 KernelSU v$BUILTIN_MANAGER_VERSION",
-    )
-    ManagerInstallStatus.QUERY_RESTRICTED -> ManagerGateCopy(
-        badge = "查询受限",
-        title = "无法确认 KernelSU 安装状态",
-        body = "系统限制了应用安装列表查询，无法自动确认设备是否已安装 KernelSU v$BUILTIN_MANAGER_VERSION。如果您尚未安装，可直接安装内置版本；如已确认装好，可点下方按钮继续。",
-        primaryInstallLabel = "安装内置 KernelSU v$BUILTIN_MANAGER_VERSION",
-    )
-    ManagerInstallStatus.MATCHED -> ManagerGateCopy(
-        badge = "已就绪",
-        title = "KernelSU v$BUILTIN_MANAGER_VERSION 已就绪",
-        body = "已核对正式版本与签名均与内置配套版本一致，可以直接进入下一阶段。",
-        primaryInstallLabel = "继续构建",
-    )
+internal fun managerGateCopy(inspection: ManagerInspection): ManagerGateCopy {
+    val spec = inspection.spec
+    val name = spec.displayName
+    if (!spec.hasCompleteBuiltinApk) {
+        val title = when (inspection.status) {
+            ManagerInstallStatus.MISSING -> "需要先安装 $name"
+            ManagerInstallStatus.MATCHED -> "$name 已就绪"
+            ManagerInstallStatus.PR_VARIANT -> "检测到 ${spec.prDisplayName} 测试版"
+            ManagerInstallStatus.SIGNATURE_MISMATCH -> "请核对 $name 签名"
+            ManagerInstallStatus.QUERY_RESTRICTED -> "无法确认 $name 安装状态"
+            else -> "请核对 $name 版本"
+        }
+        val body = when (inspection.status) {
+            ManagerInstallStatus.MISSING -> "应用未提供 $name 内置安装包。请安装配套管理器后返回重新检查。"
+            ManagerInstallStatus.MATCHED -> inspection.cardSummary
+            ManagerInstallStatus.QUERY_RESTRICTED -> "系统限制了安装列表查询。请确认 $name 已安装后继续。"
+            ManagerInstallStatus.VERSION_OLDER, ManagerInstallStatus.VERSION_NEWER ->
+                "检测到 ${inspection.installedDisplay}。应用未提供内置安装包。"
+            else -> "${inspection.cardSummary}。应用未提供内置安装包。"
+        }
+        return ManagerGateCopy(
+            badge = if (inspection.status == ManagerInstallStatus.MATCHED) "已就绪" else "安装前核对",
+            title = title,
+            body = body,
+            primaryInstallLabel = "重新检查",
+        )
+    }
+    val version = spec.builtinVersionName
+    val code = spec.builtinVersionCode
+    return when (inspection.status) {
+        ManagerInstallStatus.MISSING -> ManagerGateCopy(
+            badge = "未安装",
+            title = "需要先安装 $name",
+            body = "您的设备尚未安装 $name 管理器。请通过系统安装界面安装内置正式版 v$version，完成后返回本应用即可继续。",
+            primaryInstallLabel = "安装内置 $name v$version",
+        )
+        ManagerInstallStatus.VERSION_OLDER -> ManagerGateCopy(
+            badge = "版本偏低",
+            title = "建议升级 $name 版本",
+            body = "检测到已安装 ${inspection.installedDisplay}，低于本应用内置配套的 v$version ($code)。低版本管理器可能与本轮补丁不兼容，推荐直接覆盖升级；如确认可用，也可沿用当前版本继续。",
+            primaryInstallLabel = "升级至内置 $name v$version",
+        )
+        ManagerInstallStatus.VERSION_NEWER -> ManagerGateCopy(
+            badge = if (inspection.signerTrusted == true) "高版本可用" else "版本较新",
+            title = "已安装高版本 $name",
+            body = if (inspection.signerTrusted == true) {
+                "检测到已安装 ${inspection.installedDisplay}，高于内置配套的 v$version ($code)，官方签名已核验。本应用将直接调用该版本自带的配套组件以保持同源匹配。\n\n提醒：该高版本尚未在本版 DashRoot 逐一实测，若后续遇到异常，可手动卸载后再回来安装内置正式版。"
+            } else {
+                "检测到已安装 ${inspection.installedDisplay}，高于内置配套的 v$version ($code)，且系统未返回签名信息。您可以沿用当前版本继续；提醒：高版本及未核验签名版本尚未在本版逐一实测，若遇异常请先卸载后再安装内置正式版。"
+            },
+            primaryInstallLabel = "沿用高版本继续",
+        )
+        ManagerInstallStatus.SIGNATURE_MISMATCH -> ManagerGateCopy(
+            badge = if (inspection.signerTrusted == false) "签名不同" else "签名未核验",
+            title = if (inspection.signerTrusted == false) "$name 签名与内置版不一致" else "未能核验 $name 签名",
+            body = if (inspection.signerTrusted == false) {
+                "已安装的 ${inspection.installedDisplay} 签名与内置正式版不同(可能为第三方编译或测试签)，系统会阻止直接覆盖安装。如需换用内置版，请先卸载旧版后再点下方重新检查。"
+            } else {
+                "检测到已安装 ${inspection.installedDisplay}，但系统未返回签名信息，无法确认是否与内置正式版一致。您可以直接继续，或卸载后再安装内置正式版。"
+            },
+            primaryInstallLabel = "安装内置 $name v$version",
+        )
+        ManagerInstallStatus.PR_VARIANT -> ManagerGateCopy(
+            badge = "PR 测试版",
+            title = "检测到 ${spec.prDisplayName} 测试版",
+            body = "当前检测到的是 ${inspection.installedDisplay}，属于测试分支包，未做本轮配套核验。建议安装内置正式版 $name v$version；如果您熟悉该测试版并确认兼容，也可继续使用当前版本。",
+            primaryInstallLabel = "安装内置 $name v$version",
+        )
+        ManagerInstallStatus.QUERY_RESTRICTED -> ManagerGateCopy(
+            badge = "查询受限",
+            title = "无法确认 $name 安装状态",
+            body = "系统限制了应用安装列表查询，无法自动确认设备是否已安装 $name v$version。如果您尚未安装，可直接安装内置版本；如已确认装好，可点下方按钮继续。",
+            primaryInstallLabel = "安装内置 $name v$version",
+        )
+        ManagerInstallStatus.MATCHED -> ManagerGateCopy(
+            badge = "已就绪",
+            title = "$name v$version 已就绪",
+            body = "已核对正式版本与签名均与内置配套版本一致，可以直接进入下一阶段。",
+            primaryInstallLabel = "继续构建",
+        )
+    }
 }
 
 /**
@@ -138,6 +172,17 @@ internal fun ManagerInstallGate(
     dark: Boolean,
     onProceed: () -> Unit,
     onDismiss: () -> Unit,
+    spec: ManagerSpec = ManagerCatalog.default,
+) {
+    key(spec) { ManagerInstallGateContent(dark, onProceed, onDismiss, spec) }
+}
+
+@Composable
+private fun ManagerInstallGateContent(
+    dark: Boolean,
+    onProceed: () -> Unit,
+    onDismiss: () -> Unit,
+    spec: ManagerSpec,
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -161,7 +206,7 @@ internal fun ManagerInstallGate(
         phase = InstallGatePhase.CHECKING
         scope.launch {
             try {
-                val latest = withContext(Dispatchers.IO) { inspectManager(context) }
+                val latest = withContext(Dispatchers.IO) { inspectManager(context, spec) }
                 inspection = latest
                 when {
                     latest.status == ManagerInstallStatus.MATCHED -> {
@@ -173,7 +218,7 @@ internal fun ManagerInstallGate(
                     fromInstallerReturn -> {
                         feedback = when {
                             latest.status == ManagerInstallStatus.MISSING ->
-                                "未完成安装或已取消，目前仍未检测到 KernelSU，您可以重新发起安装。"
+                                "未完成安装或已取消，目前仍未检测到 ${spec.displayName}，您可以重新发起安装。"
                             previous != null && latest == previous ->
                                 "管理器版本未发生变化，可能取消了系统安装或被系统拦截；可重试或查看上方说明。"
                             else ->
@@ -181,15 +226,15 @@ internal fun ManagerInstallGate(
                         }
                     }
                     explicitRecheck -> {
-                        feedback = when (latest.status) {
-                            ManagerInstallStatus.MISSING -> "仍未检测到 KernelSU 管理器，请完成安装后再检查。"
+                        feedback = if (!spec.hasCompleteBuiltinApk) managerGateCopy(latest).body else when (latest.status) {
+                            ManagerInstallStatus.MISSING -> "仍未检测到 ${spec.displayName} 管理器，请完成安装后再检查。"
                             ManagerInstallStatus.QUERY_RESTRICTED -> "系统仍限制应用列表查询，无法自动确认是否已安装。"
-                            ManagerInstallStatus.VERSION_OLDER -> "当前仍为 ${latest.installedDisplay}，建议升级至内置 v$BUILTIN_MANAGER_VERSION。"
+                            ManagerInstallStatus.VERSION_OLDER -> "当前仍为 ${latest.installedDisplay}，建议升级至内置 v${spec.builtinVersionName}。"
                             ManagerInstallStatus.VERSION_NEWER -> "当前检测到 ${latest.installedDisplay}(高于内置版本)，可直接沿用当前版本继续。"
                             ManagerInstallStatus.SIGNATURE_MISMATCH ->
                                 if (latest.signerTrusted == false) "当前已装版本签名仍与内置版不一致；如需换用内置版，请先卸载旧版。"
                                 else "系统仍未返回当前版本的签名信息；您可以直接继续，或卸载后安装内置版。"
-                            ManagerInstallStatus.PR_VARIANT -> "当前仅检测到 ${latest.installedDisplay}，建议安装内置正式版 v$BUILTIN_MANAGER_VERSION。"
+                            ManagerInstallStatus.PR_VARIANT -> "当前仅检测到 ${latest.installedDisplay}，建议安装内置正式版 v${spec.builtinVersionName}。"
                             ManagerInstallStatus.MATCHED -> ""
                         }
                     }
@@ -206,7 +251,7 @@ internal fun ManagerInstallGate(
 
     LaunchedEffect(Unit) {
         try {
-            val initial = withContext(Dispatchers.IO) { inspectManager(context) }
+            val initial = withContext(Dispatchers.IO) { inspectManager(context, spec) }
             inspection = initial
             if (initial.status == ManagerInstallStatus.MATCHED) {
                 finishProceed()
@@ -229,14 +274,14 @@ internal fun ManagerInstallGate(
         feedback = ""
         scope.launch {
             try {
-                val latest = withContext(Dispatchers.IO) { inspectManager(context) }
+                val latest = withContext(Dispatchers.IO) { inspectManager(context, spec) }
                 inspection = latest
                 if (latest.status == ManagerInstallStatus.MATCHED) {
                     phase = InstallGatePhase.IDLE
                     finishProceed()
                     return@launch
                 }
-                val intent = withContext(Dispatchers.IO) { managerInstallerIntent(context) }
+                val intent = withContext(Dispatchers.IO) { managerInstallerIntent(context, spec) }
                 phase = InstallGatePhase.AWAITING_INSTALLER
                 installer.launch(intent)
             } catch (cancelled: CancellationException) {
@@ -261,9 +306,9 @@ internal fun ManagerInstallGate(
     }
 
     fun startInstall() {
-        if (phase != InstallGatePhase.IDLE) return
+        if (phase != InstallGatePhase.IDLE || !spec.hasCompleteBuiltinApk) return
         if (Build.VERSION.SDK_INT < 31) {
-            feedback = "内置 KernelSU v$BUILTIN_MANAGER_VERSION 需要 Android 12 及以上系统。"
+            feedback = "内置 ${spec.displayName} v${spec.builtinVersionName} 需要 Android 12 及以上系统。"
             return
         }
         feedback = ""
@@ -304,7 +349,7 @@ internal fun ManagerInstallGate(
                         if (phase == InstallGatePhase.AWAITING_SOURCE) {
                             phase = InstallGatePhase.IDLE
                             feedback = if (context.packageManager.canRequestPackageInstalls()) {
-                                "已开启安装权限，请点击上方按钮继续安装内置 KernelSU。"
+                                "已开启安装权限，请点击上方按钮继续安装内置 ${spec.displayName}。"
                             } else {
                                 "尚未开启「允许安装未知应用」权限，请开启后重试。"
                             }
@@ -324,7 +369,7 @@ internal fun ManagerInstallGate(
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
 
-    val current = inspection ?: ManagerInspection(ManagerInstallStatus.MISSING)
+    val current = inspection ?: ManagerInspection(ManagerInstallStatus.MISSING, spec = spec)
     val canDismiss = phase != InstallGatePhase.PREPARING_APK
 
     Dialog(
@@ -368,6 +413,7 @@ internal fun ManagerInstallGateCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = P
+    val spec = current.spec
     val copy = remember(current) { managerGateCopy(current) }
     val preparing = phase == InstallGatePhase.PREPARING_APK
     val checking = phase == InstallGatePhase.CHECKING
@@ -397,6 +443,10 @@ internal fun ManagerInstallGateCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(13.dp),
             ) {
+                val brandIcon = when (spec.kind) {
+                    ManagerKind.KERNELSU -> if (dark) R.drawable.ic_kernelsu_dark else R.drawable.ic_kernelsu_light
+                    ManagerKind.SUKISU_NOVA -> if (dark) R.drawable.ic_sukisu_dark else R.drawable.ic_sukisu_light
+                }
                 Box(
                     Modifier
                         .size(44.dp)
@@ -406,7 +456,7 @@ internal fun ManagerInstallGateCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     AssetIcon(
-                        if (dark) R.drawable.ic_kernelsu_dark else R.drawable.ic_kernelsu_light,
+                        brandIcon,
                         null,
                         Modifier.size(26.dp),
                     )
@@ -461,10 +511,27 @@ internal fun ManagerInstallGateCard(
             ) {
                 GateMetaRow("当前检测", if (inspection == null) "正在读取…" else current.installedDisplay)
                 HorizontalDivider(color = palette.line)
-                GateMetaRow("内置配套", "KernelSU v$BUILTIN_MANAGER_VERSION ($BUILTIN_MANAGER_CODE)")
+                GateMetaRow(
+                    "内置配套",
+                    if (spec.hasCompleteBuiltinApk) "${spec.displayName} v${spec.builtinVersionName} (${spec.builtinVersionCode})"
+                    else "未配置",
+                )
+                if (current.status == ManagerInstallStatus.VERSION_NEWER) {
+                    HorizontalDivider(color = palette.line)
+                    GateMetaRow(
+                        "签名核验",
+                        if (current.signerTrusted == true) "官方签名已核验" else "系统未提供签名",
+                    )
+                    HorizontalDivider(color = palette.line)
+                    GateMetaRow("修补策略", "直接调用已装版本配套组件")
+                }
                 if (current.status == ManagerInstallStatus.SIGNATURE_MISMATCH) {
                     HorizontalDivider(color = palette.line)
-                    GateMetaRow("签名校验", if (current.signerTrusted == false) "与内置正式版不一致" else "系统未提供签名")
+                    GateMetaRow("签名校验", when {
+                        current.signerTrusted != false -> "系统未提供签名"
+                        spec.hasCompleteBuiltinApk -> "与内置正式版不一致"
+                        else -> "与预期签名不一致"
+                    })
                 }
             }
 
@@ -533,17 +600,19 @@ internal fun ManagerInstallGateCard(
                         )
                     }
                     ManagerInstallStatus.MISSING -> {
-                        GateActionPill(
-                            label = when {
-                                preparing -> "正在校验安装包…"
-                                awaitingExternal -> "正在等待系统界面返回…"
-                                else -> copy.primaryInstallLabel
-                            },
-                            style = GatePillStyle.Primary,
-                            enabled = actionsEnabled && androidSupported,
-                            busy = preparing || awaitingExternal,
-                            onClick = onInstall,
-                        )
+                        if (current.canDirectInstallBuiltin) {
+                            GateActionPill(
+                                label = when {
+                                    preparing -> "正在校验安装包…"
+                                    awaitingExternal -> "正在等待系统界面返回…"
+                                    else -> copy.primaryInstallLabel
+                                },
+                                style = GatePillStyle.Primary,
+                                enabled = actionsEnabled && androidSupported,
+                                busy = preparing || awaitingExternal,
+                                onClick = onInstall,
+                            )
+                        }
                         GateActionPill(
                             label = if (checking) "正在重新检查…" else "我已安装，重新检查",
                             style = GatePillStyle.Tonal,
@@ -553,17 +622,19 @@ internal fun ManagerInstallGateCard(
                         )
                     }
                     ManagerInstallStatus.VERSION_OLDER, ManagerInstallStatus.PR_VARIANT -> {
-                        GateActionPill(
-                            label = when {
-                                preparing -> "正在校验安装包…"
-                                awaitingExternal -> "正在等待系统界面返回…"
-                                else -> copy.primaryInstallLabel
-                            },
-                            style = GatePillStyle.Primary,
-                            enabled = actionsEnabled && androidSupported,
-                            busy = preparing || awaitingExternal,
-                            onClick = onInstall,
-                        )
+                        if (current.canDirectInstallBuiltin) {
+                            GateActionPill(
+                                label = when {
+                                    preparing -> "正在校验安装包…"
+                                    awaitingExternal -> "正在等待系统界面返回…"
+                                    else -> copy.primaryInstallLabel
+                                },
+                                style = GatePillStyle.Primary,
+                                enabled = actionsEnabled && androidSupported,
+                                busy = preparing || awaitingExternal,
+                                onClick = onInstall,
+                            )
+                        }
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -588,7 +659,7 @@ internal fun ManagerInstallGateCard(
                     }
                     ManagerInstallStatus.VERSION_NEWER -> {
                         GateActionPill(
-                            label = "仍使用当前版本继续",
+                            label = "沿用高版本继续",
                             style = GatePillStyle.Primary,
                             enabled = actionsEnabled,
                             busy = false,
@@ -623,17 +694,19 @@ internal fun ManagerInstallGateCard(
                         )
                     }
                     ManagerInstallStatus.QUERY_RESTRICTED -> {
-                        GateActionPill(
-                            label = when {
-                                preparing -> "正在校验安装包…"
-                                awaitingExternal -> "正在等待系统界面返回…"
-                                else -> copy.primaryInstallLabel
-                            },
-                            style = GatePillStyle.Primary,
-                            enabled = actionsEnabled && androidSupported,
-                            busy = preparing || awaitingExternal,
-                            onClick = onInstall,
-                        )
+                        if (current.canDirectInstallBuiltin) {
+                            GateActionPill(
+                                label = when {
+                                    preparing -> "正在校验安装包…"
+                                    awaitingExternal -> "正在等待系统界面返回…"
+                                    else -> copy.primaryInstallLabel
+                                },
+                                style = GatePillStyle.Primary,
+                                enabled = actionsEnabled && androidSupported,
+                                busy = preparing || awaitingExternal,
+                                onClick = onInstall,
+                            )
+                        }
                         GateActionPill(
                             label = "确认已安装，直接继续",
                             style = GatePillStyle.Tonal,

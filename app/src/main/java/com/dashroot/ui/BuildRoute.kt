@@ -8,9 +8,9 @@ import java.security.MessageDigest
  * 构建路径判定（无论高版本还是低版本均按未 Root 原厂设备对待，不面向已 Root / 已改链设备开放直通）：
  * - [TWO_STAGE]：ZUXOS 1.5.10.183 及以上系统（联想正式签名，或任何非原厂 AOSP 信任链固件），
  *   一律走标准两阶段（换旧 ABL + 全套换钥重签 → 重启 → 修补 init_boot + 非链式固化 → 重启）。
- * - [SINGLE_STAGE_AOSP]：仅限 ZUXOS 1.5.10.183 以下（004 ~ 182）的早期 Android 16 原厂固件，
- *   且提取出的原厂 vbmeta 本身由 AOSP testkey_rsa4096 签名并通过全部密码学与子链自检，
- *   说明当前激活的锁定 ABL 原生信任 testkey_rsa4096，可跳过换 ABL、第一阶段重签与中间重启，
+ * - [SINGLE_STAGE_AOSP]：仅限受支持的原生 AOSP 信任链原厂固件（Android 15 的 ZUXOS 1.1.10.043 ~ 1.1.11.263，
+ *   以及 Android 16 的 ZUXOS 1.5.10.004 ~ 1.5.10.182），且提取出的原厂 vbmeta 本身由 AOSP testkey_rsa4096 签名
+ *   并通过全部密码学与子链自检，说明当前激活的锁定 ABL 原生信任 testkey_rsa4096，可跳过换 ABL、第一阶段重签与中间重启，
  *   直接修补 init_boot → 非链式重建 vbmeta → 仅写入 init_boot 与 vbmeta → 1 次重启常驻。
  */
 internal enum class BuildRoute(val wireName: String) {
@@ -29,8 +29,8 @@ internal data class AospTrustReport(
 
 /**
  * 单阶段直通策略门禁：
- * - 单阶段直通仅对 ZUXOS 1.5.10.183 以下（004 ~ 182，Android 16）开放；
- * - ZUXOS 1.5.10.183 及以上系统（即使 vbmeta 为 testkey）或版本未知/非 Android 16，
+ * - 单阶段直通仅对 Android 15 (ZUXOS 1.1.10.043 ~ 1.1.11.263) 与 Android 16 (ZUXOS 1.5.10.004 ~ 1.5.10.182) 开放；
+ * - ZUXOS 1.5.10.183 及以上系统（即使 vbmeta 为 testkey）或未在清单内的版本，
  *   一律强制收敛到标准两阶段 [BuildRoute.TWO_STAGE]，防止正常双流程设备被误拐进单流程。
  */
 internal object BuildRoutePolicy {
@@ -55,7 +55,7 @@ internal object BuildRoutePolicy {
         val versionLabel = zuxosVersion?.trim()?.takeIf { it.isNotEmpty() } ?: "未知版本"
         return probe.copy(
             route = BuildRoute.TWO_STAGE,
-            reason = "当前系统($versionLabel)不在 1.5.10.183 以下单阶段开放范围内，强制按标准两阶段执行(探针原始结果：${probe.reason})",
+            reason = "当前系统($versionLabel)不在单阶段直通开放范围内，强制按标准两阶段执行(探针原始结果：${probe.reason})",
         )
     }
 }

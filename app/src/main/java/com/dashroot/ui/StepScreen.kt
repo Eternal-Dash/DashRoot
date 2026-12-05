@@ -48,27 +48,39 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private data class PreviewStep(val title: String, val summary: String, val details: String)
 
-private fun JourneyStep.description(singleStage: Boolean = false): PreviewStep = when (this) {
+private fun JourneyStep.description(singleStage: Boolean = false, managerName: String = "KernelSU"): PreviewStep = when (this) {
     JourneyStep.DEVICE -> PreviewStep(title, "核对本机和运行槽", "检查设备信息并准备工作目录。")
-    JourneyStep.PREPARATION -> PreviewStep(title, "等待本阶段的 Root 环境就绪", "已有环境可在管理器中确认。")
-    JourneyStep.APP_GRANT -> PreviewStep(title, "向本应用授予权限", "通过管理器核实 DashRoot 的实际授权。")
+    JourneyStep.PREPARATION -> PreviewStep(title, "等待本阶段的 Root 环境就绪", "已有环境可在 $managerName 中确认。")
+    JourneyStep.APP_GRANT -> PreviewStep(title, "向本应用授予权限", "通过 $managerName 核实 DashRoot 的实际授权。")
     JourneyStep.EXPORT -> PreviewStep(title, "准备后续步骤的输入", "从当前运行槽提取六个分区镜像并校验，作为后续重签与修补的输入。")
     JourneyStep.RESIGN_IMAGE -> PreviewStep(title, "把镜像换成 testkey 签名", "只读 FactoryImage：vbmeta、vbmeta_system、boot、recovery 换钥重签，init_boot 原样交接；ABL 将替换为内置改件。产物写入 ReSignedImage。")
-    JourneyStep.PREPARE_IMAGE -> PreviewStep(title, "给 init_boot 打 KernelSU 补丁", "只读 FactoryImage/init_boot.img，用内置的官方 ksud 按本机 KMI 修补，产物改名回 init_boot.img 写入 PatchedImage。")
+    JourneyStep.PREPARE_IMAGE -> PreviewStep(title, "给 init_boot 打 $managerName 补丁", "只读 FactoryImage/init_boot.img，使用 $managerName 配套工具按本机 KMI 修补，产物改名回 init_boot.img 写入 PatchedImage。")
     JourneyStep.PROCESS_IMAGE -> PreviewStep(
         title,
         "非链式重签管理器镜像",
@@ -153,7 +165,7 @@ internal fun BuildJourney(
         Flow.PREPARE2, Flow.RUN2, Flow.DONE2, Flow.RESTART2 -> 2
         else -> null
     }
-    val steps = remember(order, singleStage) { order.map { it.description(singleStage) } }
+    val steps = remember(order, singleStage, manager) { order.map { it.description(singleStage, manager) } }
     val running = flow == Flow.RUN1 || flow == Flow.RUN2
 
     // 流程只往前走：取临时 Root 和写分区期间隐藏「退出流程」入口，避免半途离开。
@@ -265,17 +277,19 @@ internal fun BuildJourney(
                         )
                         if (split) {
                             // 平板横屏专属双栏工作台：左轨稳如磐石、右卡丝滑步进。
+                            // 将右侧水平留白收进滚动容器内部，避免从右侧屏缘滑入的提示条在右缘被提前裁切。
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = horizontalPad, vertical = 12.dp),
+                                    .padding(vertical = 12.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Row(
                                     Modifier
-                                        .widthIn(max = 920.dp)
+                                        .widthIn(max = 920.dp + horizontalPad * 2)
                                         .fillMaxWidth()
-                                        .fillMaxHeight(),
+                                        .fillMaxHeight()
+                                        .padding(start = horizontalPad),
                                     horizontalArrangement = Arrangement.spacedBy(28.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -299,7 +313,7 @@ internal fun BuildJourney(
                                             Modifier
                                                 .fillMaxWidth()
                                                 .verticalScroll(rememberScrollState())
-                                                .padding(vertical = 8.dp),
+                                                .padding(end = horizontalPad, top = 8.dp, bottom = 8.dp),
                                         ) {
                                             ActiveStepPane(card)
                                         }
@@ -307,26 +321,29 @@ internal fun BuildJourney(
                                 }
                             }
                         } else {
-                            // 竖屏 / 窄屏：顶栏已有连续进度线与步数计数，这里直接留白聚焦步骤卡。
+                            // 竖屏 / 窄屏：滚动容器占满屏宽，水平留白与最大宽度放在内部，确保右缘滑入动效贯通屏边。
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = horizontalPad, vertical = 12.dp),
+                                    .padding(vertical = 12.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 StepPage(
                                     pageKey = "${snap.flow.name}:${snap.stepIndex}",
                                     ordinal = WizardMotion.pageOrdinal(snap.flow, snap.stepIndex),
                                     state = cardSnap,
-                                    modifier = Modifier.widthIn(max = 640.dp).fillMaxSize(),
+                                    modifier = Modifier.fillMaxSize(),
                                 ) { card ->
-                                    Column(
+                                    Box(
                                         Modifier
                                             .fillMaxWidth()
                                             .verticalScroll(rememberScrollState())
-                                            .padding(vertical = 8.dp),
+                                            .padding(horizontal = horizontalPad, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        ActiveStepPane(card)
+                                        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
+                                            ActiveStepPane(card)
+                                        }
                                     }
                                 }
                             }
@@ -350,7 +367,7 @@ internal fun BuildJourney(
                                     split = split,
                                 )
                                 Flow.DONE1, Flow.DONE2 -> StageSummary(snap.stage ?: 1, snap.singleStage)
-                                Flow.RESTART1, Flow.RESTART2 -> RestartPage(snap.stage ?: 1, snap.singleStage)
+                                Flow.RESTART1, Flow.RESTART2 -> RestartPage(snap.stage ?: 1, snap.singleStage, snap.manager)
                                 Flow.COMPLETE -> FinalSummary(snap.device, snap.manager, snap.finalRootState, snap.singleStage)
                                 Flow.RUN1, Flow.RUN2, Flow.HOME -> Unit
                             }
@@ -401,7 +418,7 @@ private fun stepWaitingText(step: JourneyStep): String? = when (step) {
 /** 「本步骤已完成」状态下的固定说明。 */
 private fun stepDoneText(step: JourneyStep, singleStage: Boolean = false): String? = when (step) {
     JourneyStep.EXPORT -> if (singleStage) {
-        "已提取到必要原厂镜像，大小和 SHA-256 回读校验均通过。检测到当前早期 A16 系统原生采用 AOSP 信任链，已自动切换为单阶段直通：跳过换 ABL 与中间重启，直接修补并写入固化。"
+        "已提取到必要原厂镜像，大小和 SHA-256 回读校验均通过。检测到当前系统原生采用 AOSP 信任链，已自动切换为单阶段直通：跳过换 ABL 与中间重启，直接修补并写入固化。"
     } else {
         "已提取到必要原厂镜像，大小和 SHA-256 回读校验均通过，将按标准两阶段流程继续。"
     }
@@ -419,11 +436,111 @@ private fun JourneyStep.reportsDeterminateProgress(): Boolean = this in setOf(
     JourneyStep.WRITE_FINAL,
 )
 
+/**
+ * 授权步骤顶部的动态提示条（样式与首页 WarningBanner 一致）：
+ * - 进入页面时先不死占位，下方卡片紧贴标题；
+ * - 页面落稳后，先以物理弹簧将布局高度从 0 平滑撑开，推动下方「等待开始」卡片自然下移腾位；
+ * - 紧接着提示条从物理屏幕最右边缘外丝滑滑入，精准插进标题下方与卡片上方，宽度与下方卡片一致。
+ */
+@Composable
+private fun AppGrantRetryNotice(
+    notice: String,
+    triggerKey: String,
+) {
+    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
+    val density = LocalDensity.current
+    val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+    val extraEdgePx = with(density) { 16.dp.toPx() }
+    val gapPx = with(density) { 12.dp.roundToPx() }
+    var travelPx by remember(screenWidthPx) { mutableFloatStateOf(screenWidthPx + extraEdgePx) }
+
+    val expand = remember(triggerKey) { Animatable(if (reducedMotion) 1f else 0f) }
+    val slide = remember(triggerKey) { Animatable(if (reducedMotion) 1f else 0f) }
+
+    LaunchedEffect(triggerKey, reducedMotion) {
+        if (reducedMotion) {
+            expand.snapTo(1f)
+            slide.snapTo(1f)
+        } else {
+            expand.snapTo(0f)
+            slide.snapTo(0f)
+            delay(220L)
+            coroutineScope {
+                launch {
+                    expand.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 280f),
+                    )
+                }
+                launch {
+                    delay(55L)
+                    slide.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 460, easing = WizardMotion.EnterEasing),
+                    )
+                }
+            }
+        }
+    }
+
+    val shape = RoundedCornerShape(15.dp)
+    val borderMod = if (P == Dark) Modifier.border(1.dp, P.line, shape) else Modifier
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                val dist = screenWidthPx - coords.positionInWindow().x + extraEdgePx
+                if (dist > 0f) travelPx = dist
+            }
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val fullHeight = placeable.height + gapPx
+                val currentHeight = (fullHeight * expand.value.coerceIn(0f, 1.04f)).roundToInt().coerceAtLeast(0)
+                layout(placeable.width, currentHeight) {
+                    if (slide.value > 0.001f || expand.value > 0.001f) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+            },
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val s = slide.value
+                    translationX = (1f - s) * travelPx
+                    alpha = if (s <= 0.001f) 0f else (s * 4f).coerceIn(0f, 1f)
+                }
+                .clip(shape)
+                .background(Color(0xFF151615))
+                .then(borderMod)
+                .padding(horizontal = 17.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.SemiBold)) {
+                        append("小贴士 · ")
+                    }
+                    withStyle(SpanStyle(color = Color(0xFFB4B8B2), fontWeight = FontWeight.Normal)) {
+                        append(notice)
+                    }
+                },
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ActualStep(card: StepCardSnapshot) {
     val step = card.step
     val state = card.state
-    val spec = remember(step, card.singleStage) { step.description(card.singleStage) }
+    val spec = remember(step, card.singleStage, card.manager) { step.description(card.singleStage, card.manager) }
     val showDeterminate = step.reportsDeterminateProgress() && (card.progress > 0.005f || state == "DONE")
     val pct = if (state == "DONE") 100 else (card.progress.coerceIn(0f, 1f) * 100f).toInt()
 
@@ -439,6 +556,12 @@ private fun ActualStep(card: StepCardSnapshot) {
         Spacer(Modifier.height(6.dp))
         BuildTitle(step.title, spec.summary)
         Spacer(Modifier.height(18.dp))
+        if (step == JourneyStep.APP_GRANT) {
+            AppGrantRetryNotice(
+                notice = "若管理器未出现授权入口，可重启后再试",
+                triggerKey = "${card.stage}:${card.stepIndex}",
+            )
+        }
 
         Column(
             Modifier
@@ -1091,25 +1214,38 @@ private fun BuildTitle(title: String, detail: String, center: Boolean = false) {
 
 @Composable
 private fun ManagerSelection(manager: String, onManager: (String) -> Unit, split: Boolean) {
+    val selectedSpec = remember(manager) { ManagerCatalog.findById(manager) ?: ManagerCatalog.default }
+    val choices = ManagerCatalog.all
     Column(Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
         Staggered(0) {
             Column {
-                BuildTitle("选择 Root 管理器", "首版开放 KernelSU；SukiSU 待适配。")
+                BuildTitle("选择 Root 管理器", "支持 KernelSU 与 SukiSU Nova，流程与内置配套将自动切换。")
             }
         }
         Spacer(Modifier.height(20.dp))
         Staggered(1) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                ManagerPackageCard()
+                ManagerPackageCard(selectedSpec)
                 if (split) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        ManagerChoice("KernelSU", manager == "KernelSU", { onManager("KernelSU") }, Modifier.weight(1f))
-                        ManagerChoice("SukiSU", manager == "SukiSU", { onManager("SukiSU") }, Modifier.weight(1f))
+                        choices.forEach { spec ->
+                            ManagerChoice(
+                                spec = spec,
+                                selected = selectedSpec.kind == spec.kind,
+                                onClick = { onManager(spec.legacyKey) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ManagerChoice("KernelSU", manager == "KernelSU", { onManager("KernelSU") })
-                        ManagerChoice("SukiSU", manager == "SukiSU", { onManager("SukiSU") })
+                        choices.forEach { spec ->
+                            ManagerChoice(
+                                spec = spec,
+                                selected = selectedSpec.kind == spec.kind,
+                                onClick = { onManager(spec.legacyKey) },
+                            )
+                        }
                     }
                 }
             }
@@ -1118,15 +1254,18 @@ private fun ManagerSelection(manager: String, onManager: (String) -> Unit, split
 }
 
 @Composable
-private fun ManagerChoice(name: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val enabled = name == "KernelSU"
+private fun ManagerChoice(spec: ManagerSpec, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val enabled = spec.enabled
     val dark = P == Dark
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-    val icon = when {
-        name == "SukiSU" && dark -> R.drawable.ic_sukisu_dark
-        name == "SukiSU" -> R.drawable.ic_sukisu_light
-        dark -> R.drawable.ic_kernelsu_dark
-        else -> R.drawable.ic_kernelsu_light
+    val icon = when (spec.kind) {
+        ManagerKind.SUKISU_NOVA -> if (dark) R.drawable.ic_sukisu_dark else R.drawable.ic_sukisu_light
+        ManagerKind.KERNELSU -> if (dark) R.drawable.ic_kernelsu_dark else R.drawable.ic_kernelsu_light
+    }
+    val subtitle = when {
+        !enabled -> "当前版本暂未开放"
+        spec.kind == ManagerKind.KERNELSU -> "内置 v${spec.builtinVersionName} · 标准内核级管理器"
+        else -> "内置 v${spec.builtinVersionName} · 社区增强分支"
     }
     val radio = when {
         selected && dark -> R.drawable.ic_radio_on_dark
@@ -1182,7 +1321,7 @@ private fun ManagerChoice(name: String, selected: Boolean, onClick: () -> Unit, 
         }
         Column(Modifier.weight(1f)) {
             Text(
-                text = name,
+                text = spec.displayName,
                 color = if (enabled) P.ink else P.sub,
                 fontSize = 17.sp,
                 lineHeight = 22.sp,
@@ -1190,7 +1329,7 @@ private fun ManagerChoice(name: String, selected: Boolean, onClick: () -> Unit, 
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = if (enabled) "支持标准两阶段持久化接入" else "待适配",
+                text = subtitle,
                 color = P.sub,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
@@ -1356,7 +1495,7 @@ private fun StageSummary(stage: Int, singleStage: Boolean = false) {
  * 重启页：两阶段与单阶段直通各自清晰说明写入范围。
  */
 @Composable
-private fun RestartPage(stage: Int, singleStage: Boolean = false) {
+private fun RestartPage(stage: Int, singleStage: Boolean = false, manager: String = "KernelSU") {
     val restartIcon = if (P == Dark) R.drawable.ic_restart_dark else R.drawable.ic_restart_light
     if (stage == 1) {
         Column(
@@ -1427,7 +1566,7 @@ private fun RestartPage(stage: Int, singleStage: Boolean = false) {
             Text("本步骤写入内容", color = P.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(12.dp))
             listOf(
-                "init_boot：KernelSU 补丁 + 重新打好的 AVB 尾部",
+                "init_boot：$manager 补丁 + 重新打好的 AVB 尾部",
                 if (singleStage) "vbmeta：基于原厂 AOSP 描述符非链式重拼并签名(未替换 ABL)"
                 else "vbmeta：非链式重拼并用 testkey 重新签名",
                 "两个分区都做了整份备份与写后读回校验",

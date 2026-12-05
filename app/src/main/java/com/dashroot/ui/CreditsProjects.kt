@@ -73,7 +73,7 @@ internal enum class CreditProject(
         roleTag = "临时提权利用链",
         artifactSummary = "libghostlock.so + libextract.so · 0x0D000721 profile",
         contribution = "提供 GhostLock-App 发布件、二进制内核 profile 体系及完整会话链(SELinux → cred / init_cred → seccomp → ksud late-load)。",
-        use = "逐字节沿用官方发布件(仅改名以符合 nativeLibraryDir 执行规范)，未修改二进制；DashRoot 在外层补充可行性体检、ZUXOS 1.5.10.004 ~ ZUXOS 1.5.10.358 适配与前台保活。",
+        use = "逐字节沿用官方发布件(仅改名以符合 nativeLibraryDir 执行规范)，未修改二进制；DashRoot 在外层补充可行性体检、Android 15/16 正式版适配与前台保活。",
         source = "https://github.com/YuKongA/ghostlock-app",
         repoLabel = "github.com/YuKongA/ghostlock-app",
         licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0",

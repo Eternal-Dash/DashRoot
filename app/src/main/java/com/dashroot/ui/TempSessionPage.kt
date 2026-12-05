@@ -244,29 +244,33 @@ internal fun TempSessionPage(
             }
             Spacer(Modifier.height(16.dp))
 
-            // 会话建立成功后，管理器加载内核模块时会自己把 KernelSU 管理器拉到前台；
-            // 这一步在执行组件的子进程里拦不住，只能提前告知用户切回本应用。
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(P.soft)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AssetIcon(
-                    id = if (P == Dark) R.drawable.ic_info_dark else R.drawable.ic_info_light,
-                    description = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "完成后会跳转 KernelSU，跳转后请切回本应用。",
-                    color = P.ink,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            // 仅 KernelSU 流程在模块加载时可能自动拉起管理器；SukiSU Nova 实测不会自动跳转，隐藏该提示条。
+            val showAutoJumpNotice = remember(manager) {
+                ManagerCatalog.findById(manager)?.kind != ManagerKind.SUKISU_NOVA
+            }
+            if (showAutoJumpNotice) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(P.soft)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AssetIcon(
+                        id = if (P == Dark) R.drawable.ic_info_dark else R.drawable.ic_info_light,
+                        description = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "完成后会跳转 $manager，跳转后请切回本应用。",
+                        color = P.ink,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
 
             // 进度区只在自己那块地方平滑撑开与收起；完成时会先疾速推满 100% 再柔和收起。
@@ -297,8 +301,11 @@ internal fun TempSessionPage(
                 Column(Modifier.fillMaxWidth()) {
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "完成时间在 20 秒左右。成功后 " + manager + " 会加载，" +
-                            if (stage == 1) "再给 DashRoot 授权。" else "随后直接进入下一步。",
+                        text = if (stage == 1) {
+                            "完成时间在 20 秒左右。临时 Root 就绪后，下一步可为 DashRoot 授予权限。"
+                        } else {
+                            "完成时间在 20 秒左右。临时 Root 就绪后，随后直接进入下一步。"
+                        },
                         color = P.sub,
                         fontSize = 12.sp,
                         lineHeight = 19.sp,

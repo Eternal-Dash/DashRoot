@@ -23,19 +23,28 @@ internal object StageProgress {
     fun stageTwoDue(marked: Boolean, markedBootCount: Int, currentBootCount: Int): Boolean =
         marked && markedBootCount >= 0 && currentBootCount >= 0 && currentBootCount > markedBootCount
 
-    fun markStageOneBuilt(context: Context, slot: BootSlot) {
+    fun markStageOneBuilt(
+        context: Context,
+        slot: BootSlot,
+        manager: String,
+    ) {
         val bootCount = bootCount(context)
+        val normalizedManager = supportedManager(manager)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("stage1_done", true)
             .putInt("stage1_boot_count", bootCount)
             .putLong("stage1_at", System.currentTimeMillis())
             .putString("stage1_slot", slot.label)
+            .putString("stage1_manager", normalizedManager)
             .commit()
-        writeReport(context, slot, bootCount)
+        writeReport(context, slot, bootCount, normalizedManager)
     }
 
     fun stageOneSlot(context: Context): BootSlot? =
         BootSlot.parse(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("stage1_slot", null))
+
+    fun stageOneManager(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("stage1_manager", null)
 
     fun stageTwoDue(context: Context): Boolean {
         val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -46,13 +55,19 @@ internal object StageProgress {
         )
     }
 
-    fun markStageTwoBuilt(context: Context, singleStage: Boolean = false, slot: BootSlot? = null): Boolean {
+    fun markStageTwoBuilt(
+        context: Context,
+        singleStage: Boolean = false,
+        slot: BootSlot? = null,
+        manager: String,
+    ): Boolean {
         val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("stage1_done", false)
             .putBoolean("stage2_done", true)
             .putInt("stage2_boot_count", bootCount(context))
             .putLong("stage2_at", System.currentTimeMillis())
             .putBoolean("stage2_single_stage", singleStage)
+            .putString("stage2_manager", supportedManager(manager))
         if (slot != null) edit.putString("stage2_slot", slot.label) else edit.remove("stage2_slot")
         return edit.commit()
     }
@@ -63,6 +78,9 @@ internal object StageProgress {
 
     fun stageTwoSlot(context: Context): BootSlot? =
         BootSlot.parse(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("stage2_slot", null))
+
+    fun stageTwoManager(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("stage2_manager", null)
 
     fun stageTwoComplete(context: Context): Boolean {
         val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -78,6 +96,7 @@ internal object StageProgress {
             .putBoolean("stage2_done", false)
             .putBoolean("stage2_single_stage", false)
             .remove("stage2_slot")
+            .remove("stage2_manager")
             .commit()
     }
 
@@ -87,7 +106,9 @@ internal object StageProgress {
             .putBoolean("stage1_done", false)
             .putBoolean("stage2_done", false)
             .putBoolean("stage2_single_stage", false)
+            .remove("stage1_manager")
             .remove("stage2_slot")
+            .remove("stage2_manager")
             .commit()
     }
 
@@ -123,7 +144,7 @@ internal object StageProgress {
         false
     }
 
-    private fun writeReport(context: Context, slot: BootSlot, bootCount: Int) {
+    private fun writeReport(context: Context, slot: BootSlot, bootCount: Int, manager: String) {
         runCatching {
             val dir = File(WorkspacePaths.root(), "报告")
             if (!dir.isDirectory && !dir.mkdirs()) return@runCatching
@@ -132,6 +153,7 @@ internal object StageProgress {
                 .put("created_at_ms", System.currentTimeMillis())
                 .put("slot", slot.label)
                 .put("boot_count", bootCount)
+                .put("manager", manager)
             val target = File(dir, "stage1-done.json")
             val tmp = File(dir, ".stage1-done.tmp")
             FileOutputStream(tmp).use { out ->

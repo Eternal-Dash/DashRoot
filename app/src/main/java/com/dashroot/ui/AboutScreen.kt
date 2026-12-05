@@ -405,7 +405,7 @@ private fun AboutStageMatrixCard(modifier: Modifier = Modifier) {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("两阶段工作模型", color = P.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text("先替换信任链，再固化 KernelSU，两次临时 Root 各司其职。", color = P.sub, fontSize = 12.5.sp)
+                Text("先替换信任链，再固化 Root 管理器，两次临时 Root 各司其职。", color = P.sub, fontSize = 12.5.sp)
             }
         }
 
@@ -429,7 +429,7 @@ private fun AboutStageMatrixCard(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            VerificationBadge("ZUXOS 1.5.10.004 ~ .182", "早期 A16 · 单阶段直通(1 次重启)", verified = true, Modifier.weight(1f))
+            VerificationBadge("A15 .043 ~ .263 / A16 .004 ~ .182", "原生 AOSP · 单阶段直通(1 次重启)", verified = true, Modifier.weight(1f))
             VerificationBadge("ZUXOS 1.5.10.183 ~ .358", "后期 A16 · 标准两阶段(2 次重启)", verified = true, Modifier.weight(1f))
         }
     }
@@ -537,7 +537,9 @@ private fun AboutSpecsCard(device: DetectedDevice, modifier: Modifier = Modifier
         Spacer(Modifier.height(2.dp))
         AboutSpecRow("应用版本", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
         HorizontalDivider(color = P.line)
-        AboutSpecRow("适配版本", "ZUXOS 1.5.10.004 ~ 1.5.10.358(A16 正式版)")
+        AboutSpecRow("Android 15", "全系正式版 · ZUXOS 1.1.10.043 ~ 1.1.11.263")
+        HorizontalDivider(color = P.line)
+        AboutSpecRow("Android 16", "全系正式版 · ZUXOS 1.5.10.004 ~ 1.5.10.358")
         HorizontalDivider(color = P.line)
         AboutSpecRow("当前设备", "${device.name} · ${device.model}")
         HorizontalDivider(color = P.line)
@@ -548,6 +550,13 @@ private fun AboutSpecsCard(device: DetectedDevice, modifier: Modifier = Modifier
         AboutSpecRow("开发与维护", "EternalDash(恒定破折号)")
         HorizontalDivider(color = P.line)
         AboutSpecRow("构想发起", "Analytical_CN")
+        HorizontalDivider(color = P.line)
+        Text(
+            "部分非正式版可能兼容，但尚未经过充分验证，实际兼容性以设备环境检测结果为参考，检测通过不代表运行结果得到保证。",
+            color = P.sub,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+        )
     }
 }
 

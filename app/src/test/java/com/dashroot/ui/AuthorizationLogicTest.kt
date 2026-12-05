@@ -39,6 +39,20 @@ class AuthorizationLogicTest {
         assertEquals("EXIT_CONFIRM", restoredAuthorizationDialog("EXIT_CONFIRM"))
     }
 
+    @Test fun novaPackagesAndComponentsResolveByNameIdAndSpec() {
+        val nova = ManagerCatalog.SUKISU_NOVA
+        val packages = listOf("com.sukisu.nova", "com.sukisu.nova.pr")
+        val components = packages.map { ManagerComponent(it, "com.sukisu.nova.ui.MainActivity") }
+        assertEquals(packages, managerPackages(nova))
+        assertEquals(components, managerComponents(nova))
+        for (name in listOf("SukiSU Nova", "sukisu-nova")) {
+            assertEquals(packages, managerPackages(name))
+            assertEquals(components, managerComponents(name))
+        }
+        assertEquals(managerPackages("KernelSU"), managerPackages())
+        assertEquals(managerComponents("KernelSU"), managerComponents())
+    }
+
     @Test fun launchAttemptsStopAfterFirstSuccessAndReportFailure() {
         val attempted = mutableListOf<String>()
         assertTrue(launchFirstCandidate(listOf("official", "pr", "extra")) { packageName ->

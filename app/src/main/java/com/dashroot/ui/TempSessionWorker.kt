@@ -41,6 +41,11 @@ internal data class SessionRun(
  * （6.6.118-android15-8-g350f378eb496-ab14943902-4k），因此仅保留单份按精确内核 release 匹配的 profile；
  * 后续若固件升级换核，再新增对应新 release 的 .bin 即可，无需按系统版本号硬编码映射。
  *
+ * Android 15（ZUXOS 1.1.10.043 ~ 1.1.11.120）全程共用一颗老核
+ * （6.6.56-android15-8-g38447e018c92-ab12829524-4k）：2026-12-03 由 TB322FC_1.1.11.076 的 boot.img
+ * 导出 profiles/gki_6.6.56_ab12829524.bin，并以同一命令复跑 043 / 120 的 boot.img，
+ * 三份 conf 逐行一致，故单个 profile 覆盖该区间，同样按精确内核 release 匹配。
+ *
  * 验收口径（2026-11-26 修正）：只认本轮确实发生的事 —— 执行组件的 root 自报，或**本轮** 会话脚本
  * 在会话日志里写下的模块加载结论。系统里"以前就有模块"不算本轮成功；/proc/modules 读不到时记未知，
  * 不当成失败。
@@ -97,6 +102,7 @@ internal object TempSessionEvaluator {
         scriptLog: String,
         exit: Int,
         stopRequested: Boolean,
+        managerName: String = "KernelSU",
     ): TempSessionEvaluation {
         val rootObtained = transcript.contains("child is root") || transcript.contains("child uid = 0")
         val moduleByScript = scriptLog.contains("KernelSU module loaded") || scriptLog.contains("kernelsu already loaded")
@@ -116,19 +122,19 @@ internal object TempSessionEvaluator {
 
         val verdict = when {
             alreadyRoot && confirmed ->
-                "设备当前已有 Root(KernelSU 已在运行)，本轮未执行会话建立。重启后仍需重跑。"
+                "设备当前已有 Root($managerName 已在运行)，本轮未执行会话建立。重启后仍需重跑。"
             moduleReported && !moduleRefused && rootObtained ->
-                "已取得临时会话，KernelSU 模块已加载。重启后失效。"
+                "已取得临时会话，$managerName 模块已加载。重启后失效。"
             moduleReported && !moduleRefused ->
-                "KernelSU 模块已加载。重启后失效。"
+                "$managerName 模块已加载。重启后失效。"
             scriptLog.contains("ksud missing") ->
-                "已取得高权限会话，但没找到可用 ksud，模块未加载；请先安装受支持的管理器后重试。"
+                "已取得高权限会话，但没找到可用 $managerName 配套 ksud，模块未加载；请先安装 $managerName 后重试。"
             scriptLog.contains("fixup failed") ->
-                "已取得高权限会话，但 SELinux 策略修复失败，KernelSU 模块未加载，请重试。"
+                "已取得高权限会话，但 SELinux 策略修复失败，$managerName 模块未加载，请重试。"
             scriptLog.contains("cannot parse KMI") ->
                 "已取得高权限会话，但无法解析本机 KMI，模块未加载，请查看日志。"
             scriptLog.contains("KernelSU module not loaded") || transcript.contains("KernelSU module not loaded") ->
-                "已取得高权限会话，但 KernelSU 模块未加载(请查看日志确认失败点)，无法继续授权，请重试。"
+                "已取得高权限会话，但 $managerName 模块未加载(请查看日志确认失败点)，无法继续授权，请重试。"
             exit == STOPPED_EXIT ->
                 "已按您的操作停止建立临时会话。"
             exit == TIMEOUT_EXIT ->
@@ -136,7 +142,7 @@ internal object TempSessionEvaluator {
             rootObtained && exit == 137 ->
                 "已取得高权限会话，但执行组件在加载模块前被系统结束(退出码 137，多为子进程数或内存触发了系统限制)。请保持应用在前台后重试。"
             rootObtained ->
-                "已取得高权限会话，但 KernelSU 模块未加载(执行组件退出码 $exit)；未加载模块无法授权，请重试。"
+                "已取得高权限会话，但 $managerName 模块未加载(执行组件退出码 $exit)；未加载模块无法授权，请重试。"
             exit == SETTLED_EXIT ->
                 "会话脚本已经跑完，但没有观察到模块加载成功的结论；请查看日志确认停在哪一步。"
             exit == 0 ->
@@ -225,15 +231,20 @@ internal object TempSessionWorker {
     private var stopRequested = false
 
     @Synchronized
-    fun start(context: Context, id: String, version: String) {
+    fun start(
+        context: Context,
+        id: String,
+        version: String,
+        spec: ManagerSpec = ManagerCatalog.default,
+    ) {
         if (mutable.value.taskId == id) return
         check(!mutable.value.running) { "上一轮临时会话 获取仍在收尾，请稍后重试" }
         val app = context.applicationContext
         stopRequested = false
-        mutable.value = SessionRun(id, running = true, message = "正在准备获建立临时会话", progress = 0.02f)
+        mutable.value = SessionRun(id, running = true, message = "正在准备为 ${spec.displayName} 建立临时会话", progress = 0.02f)
         job = scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { run(app, id, version) }
+                val result = withContext(Dispatchers.IO) { run(app, id, version, spec) }
                 mutable.value = SessionRun(
                     taskId = id,
                     succeeded = result.succeeded,
@@ -289,10 +300,11 @@ internal object TempSessionWorker {
         return ModuleState.ABSENT
     }
 
-    private fun run(app: Context, id: String, version: String): Outcome {
+    private fun run(app: Context, id: String, version: String, spec: ManagerSpec): Outcome {
         val home = app.filesDir
         val runner = File(app.applicationInfo.nativeLibraryDir, "libghostlock.so")
         val uname = uname()
+        log(app, "目标管理器: ${spec.displayName} (${spec.officialPackage})")
         log(app, "本机内核: $uname")
 
         if (!runner.isFile) {
@@ -302,8 +314,8 @@ internal object TempSessionWorker {
         // 已经有 Root 时不跑执行组件：既没必要，也会触发 ksud 重新拉起管理器。
         // 只认内核模块表（读不到就按未知处理，继续正常会话建立）。
         if (kernelModuleState() == ModuleState.LOADED) {
-            log(app, "检测到 KernelSU 已在运行，本轮不执行会话建立")
-            return Outcome(true, "设备当前已有 Root(KernelSU 已在运行)，本轮未执行会话建立。重启后仍需重跑。", alreadyRoot = true)
+            log(app, "检测到内核中已有 Root 模块在运行，已跳过本轮临时会话(所选管理器：${spec.displayName})")
+            return Outcome(true, "设备当前已有 Root 模块在运行，本轮未执行会话建立。重启后仍需重跑。", alreadyRoot = true)
         }
 
         // 共用目录机制：TempFiles 与 FactoryImage / 日志 / 报告 由 WorkspacePaths 统一创建。
@@ -331,7 +343,7 @@ internal object TempSessionWorker {
                 }
                 if (!waitBeforeRetry(app, attempts, delayMs)) break
             }
-            val outcome = runOnce(app, id, attempts, home, runner, uname, workspace, preset)
+            val outcome = runOnce(app, id, attempts, home, runner, uname, workspace, preset, spec)
             last = outcome
             if (stopRequested) break
             when (nextRetryAction(outcome.failure, attempts)) {
@@ -394,17 +406,52 @@ internal object TempSessionWorker {
         uname: String,
         workspace: File?,
         preset: Preset,
+        spec: ManagerSpec,
     ): Outcome {
         log(app, "使用预设 profile: ${preset.name}(按内核 release 精确匹配，release=${preset.release}，${preset.bytes.size} 字节)")
 
         val profileBin = File(home, "profile.bin")
         FileOutputStream(profileBin).use { it.write(preset.bytes); it.fd.sync() }
 
-        val ksud = findKsud(app)
+        val ksudPolicy = if (spec.kind == ManagerKind.KERNELSU) {
+            KsudPolicy.INSTALLED_THEN_BUNDLED
+        } else {
+            KsudPolicy.INSTALLED_ONLY
+        }
+        val ksudResolution = AndroidKsudLocator.locate(
+            context = app,
+            spec = spec,
+            policy = ksudPolicy,
+            allowPrAndCustomSigner = true,
+        )
+        val ksud = when (ksudResolution) {
+            is KsudResolution.Found -> {
+                ksudResolution.diagnostics.forEach { log(app, it) }
+                val located = ksudResolution.located
+                log(
+                    app,
+                    "目标 ${spec.displayName} ksud: ${located.file.absolutePath}" +
+                        " (source=${located.source}, pkg=${located.managerPackage ?: "bundled"}," +
+                        " versionCode=${located.managerVersionCode ?: "bundled"}, sha256=${located.sha256.take(16)})",
+                )
+                located.file
+            }
+            is KsudResolution.NotFound -> {
+                ksudResolution.reasons.forEach { log(app, "ksud 定位诊断: $it") }
+                if (spec.kind == ManagerKind.SUKISU_NOVA) {
+                    return Outcome(
+                        succeeded = false,
+                        message = "未找到已安装的 ${spec.displayName} 配套组件，请先安装 ${spec.displayName} 后重试。",
+                        failure = SessionFailure.MODULE_BLOCKED,
+                    )
+                }
+                null
+            }
+        }
         // 每轮使用独立会话日志文件名，避免上一轮遗留日志删不掉导致 0ms 误触发终态或误读旧成功日志。
         cleanupStaleSessionLogs(home)
         val sessionLog = TempSessionEvaluator.sessionLogFile(home, if (attempt > 1) "$id-r$attempt" else id)
-        log(app, "ksud: ${ksud?.absolutePath ?: "未找到（只能拿到高权限会话，不加载模块）"}")
+        log(app, "ksud: ${ksud?.absolutePath ?: "未找到（将由会话脚本尝试兜底查找）"}")
         log(app, "本轮脚本日志: ${sessionLog.name}")
 
         val transcript = StringBuffer()
@@ -444,10 +491,11 @@ internal object TempSessionWorker {
                     val nextProgress = maxOf(currentProgress, progressHit)
                     if (nextProgress > currentProgress || now - lastUiEmitMs >= 350L) {
                         lastUiEmitMs = now
+                        val displayLine = formatRunnerLineForUi(line, spec)
                         nextUiState = SessionRun(
                             id,
                             running = true,
-                            message = line.trim().take(160),
+                            message = displayLine,
                             progress = nextProgress,
                         )
                     }
@@ -473,6 +521,7 @@ internal object TempSessionWorker {
             scriptLog = scriptLog,
             exit = exit,
             stopRequested = stopRequested,
+            managerName = spec.displayName,
         )
         val failure = classifySessionFailure(
             transcript = transcriptText,
@@ -548,8 +597,9 @@ internal object TempSessionWorker {
 
     private class Preset(val name: String, val bytes: ByteArray, val release: String)
 
-    /** 内置 A16 (ZUXOS 1.5.10) 全系三颗 GKI 内核的 profile 资产清单（按精确 uname -r 自动匹配）。 */
+    /** 内置 A16 (ZUXOS 1.5.10) 全系三颗与 A15 (ZUXOS 1.1.10) 老核一颗 GKI 内核的 profile 资产清单（按精确 uname -r 自动匹配）。 */
     internal val BUNDLED_PROFILES = listOf(
+        "gki_6.6.56_ab12829524.bin",
         "gki_6.6.89_ab13680582.bin",
         "gki_6.6.102_ab14559830.bin",
         "gki_6.6.118_ab14943902.bin",
@@ -687,6 +737,18 @@ internal object TempSessionWorker {
             out.write(buffer, 0, read)
         }
         return out.toByteArray()
+    }
+
+    internal fun formatRunnerLineForUi(line: String, spec: ManagerSpec): String {
+        val trimmed = line.trim()
+        return when {
+            trimmed.contains("KernelSU module loaded") -> "${spec.displayName} 模块已加载"
+            trimmed.contains("KernelSU module not loaded") -> "${spec.displayName} 模块未加载"
+            trimmed.contains("KernelSU ready") -> "临时 Root 已就绪"
+            spec.kind != ManagerKind.KERNELSU && trimmed.contains("KernelSU", ignoreCase = true) ->
+                trimmed.replace(Regex("KernelSU", RegexOption.IGNORE_CASE), spec.displayName).take(160)
+            else -> trimmed.take(160)
+        }
     }
 
     private fun log(app: Context, line: String) {

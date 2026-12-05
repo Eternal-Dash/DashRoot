@@ -14,7 +14,15 @@ val updateDebugCertificate = "a442bbc1f231b5cf538deaca9a99ace9d5dfa3ec8d4d7e2567
 android {
     namespace = "com.dashroot.ui"
     compileSdk = 36
-    defaultConfig { applicationId = "com.eternal.root"; minSdk = 26; targetSdk = 35; versionCode = 105; versionName = "1.1.0" }
+    defaultConfig {
+        applicationId = "com.eternal.root"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 106
+        versionName = "1.2.0"
+        ndk { abiFilters += "arm64-v8a" }
+        resourceConfigurations += listOf("zh-rCN", "zh", "en")
+    }
     // 版本号只有一个来源：defaultConfig.versionName；界面通过 BuildConfig.VERSION_NAME 读取，不在代码里另写死。
     buildFeatures { compose = true; buildConfig = true }
     signingConfigs {
@@ -23,6 +31,12 @@ android {
     buildTypes {
         getByName("release") {
             signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
     // libextract.so / libghostlock.so 实际是可执行体（不是 JNI），必须真实解包到 nativeLibraryDir 才能 exec。

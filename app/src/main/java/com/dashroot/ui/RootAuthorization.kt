@@ -1,34 +1,62 @@
 package com.dashroot.ui
 
+import android.animation.ValueAnimator
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ComponentName
 import android.content.IntentSender
 import android.os.Build
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -107,9 +135,19 @@ internal fun launchRootManager(context: Context, manager: String): Boolean =
         try {
             context.startActivity(Intent.makeMainActivity(ComponentName(component.packageName, component.activityClass)))
             true
-        } catch (_: ActivityNotFoundException) {
-            // Some systems limit activity queries even for a known installed manager.
-            // Ask Android for the package's public launcher entry while our app is visible.
+        } catch (failure: RuntimeException) {
+            if (failure !is ActivityNotFoundException && failure !is SecurityException) return@launchFirstCandidate false
+            // 高版本管理器若更换入口 Activity 类名或关闭旧入口导出，先通过系统公开启动 Intent 兜底；
+            // Android 13+ 下系统限制查询时再改走 getLaunchIntentSenderForPackage。
+            val fallbackIntent = runCatching {
+                context.packageManager.getLaunchIntentForPackage(component.packageName)
+            }.getOrNull()
+            if (fallbackIntent != null) {
+                try {
+                    context.startActivity(fallbackIntent)
+                    return@launchFirstCandidate true
+                } catch (_: RuntimeException) { }
+            }
             if (Build.VERSION.SDK_INT < 33) return@launchFirstCandidate false
             try {
                 val launcher = context.packageManager.getLaunchIntentSenderForPackage(component.packageName)
@@ -117,13 +155,13 @@ internal fun launchRootManager(context: Context, manager: String): Boolean =
                 true
             } catch (_: IntentSender.SendIntentException) { false }
               catch (_: RuntimeException) { false }
-        } catch (_: RuntimeException) { false }
+        }
     }
 
 /**
- * 授权页：一张常驻弹窗，等用户主动操作。
+ * 授权页：单色极简常驻弹窗，等用户主动操作。
  *
- * 离开应用去 KernelSU、再回到应用，都不算授权成功；只有点「已授权」才跑一次真实的 su 检测。
+ * 离开应用去管理器、再回到应用，都不算授权成功；只有点「已授权」才跑一次真实的 su 检测。
  * 检测没过就留在这一页，用户可以再跳一次或再点一次。
  */
 @Composable
@@ -135,14 +173,12 @@ internal fun AuthorizationGate(
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
+    val displayName = remember(manager) { ManagerCatalog.findById(manager)?.displayName ?: manager }
     var dialogName by rememberSaveable(manager, stage, stateSaver = safeDialogStateSaver) {
         mutableStateOf(AuthorizationDialog.AUTHORIZE.name)
     }
     var notice by rememberSaveable(manager, stage) { mutableStateOf("") }
     val dialog = AuthorizationDialog.valueOf(dialogName)
-    val card = if (dark) Color(0xFF202220) else Color.White
-    val ink = if (dark) Color(0xFFF4F5F1) else Color(0xFF181918)
-    val sub = if (dark) Color(0xFFA6AAA4) else Color(0xFF626662)
 
     fun openManager() {
         recordAuthorizationEvent(context, stage, "manager_launch_attempt")
@@ -151,7 +187,7 @@ internal fun AuthorizationGate(
             notice = ""
         } else {
             recordAuthorizationEvent(context, stage, "manager_unavailable")
-            notice = "系统没有允许直接跳转，请从桌面或最近任务手动打开 $manager。"
+            notice = "未能打开 $displayName，请从桌面或最近任务手动打开。"
         }
     }
 
@@ -164,7 +200,7 @@ internal fun AuthorizationGate(
             }
             RootCheck.DENIED_OR_UNAVAILABLE -> {
                 recordAuthorizationEvent(context, stage, "root_denied_or_unavailable")
-                notice = "未验证到本应用的 Root 权限。请在 $manager 中允许 DashRoot 后重试。"
+                notice = "未验证到本应用的 Root 权限。请在 $displayName 中允许 DashRoot 后重试。"
                 dialogName = AuthorizationDialog.AUTHORIZE.name
             }
             RootCheck.TIMED_OUT -> {
@@ -176,58 +212,443 @@ internal fun AuthorizationGate(
     }
 
     val exiting = dialog == AuthorizationDialog.EXIT_CONFIRM
-    AlertDialog(
-        onDismissRequest = { dialogName = AuthorizationDialog.EXIT_CONFIRM.name },
-        modifier = Modifier.dialogEnter(),
-        containerColor = card, titleContentColor = ink, textContentColor = sub,
-        title = { Text(if (exiting) "退出 Root 流程？" else "请在 KernelSU 中完成授权") },
-        text = {
-            if (exiting) {
-                Text("此时取消将退出当前任务。已保存的文件会保留。")
-            } else {
-                Column {
+    val checking = dialog == AuthorizationDialog.CHECKING
+
+    Dialog(
+        onDismissRequest = {
+            if (!checking) {
+                dialogName = if (exiting) AuthorizationDialog.AUTHORIZE.name else AuthorizationDialog.EXIT_CONFIRM.name
+            }
+        },
+        properties = DialogProperties(
+            dismissOnBackPress = !checking,
+            dismissOnClickOutside = !checking,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        val cardModifier = Modifier
+            .padding(horizontal = 24.dp, vertical = 20.dp)
+            .dialogEnter()
+        if (exiting) {
+            AuthorizationExitCard(
+                onContinue = { dialogName = AuthorizationDialog.AUTHORIZE.name },
+                onExit = {
+                    recordAuthorizationEvent(context, stage, "flow_cancelled")
+                    onExit()
+                },
+                modifier = cardModifier,
+            )
+        } else {
+            AuthorizationGateCard(
+                displayName = displayName,
+                stage = stage,
+                dark = dark,
+                checking = checking,
+                notice = notice,
+                onOpenManager = ::openManager,
+                onConfirmAuthorized = {
+                    notice = ""
+                    dialogName = AuthorizationDialog.CHECKING.name
+                },
+                modifier = cardModifier,
+            )
+        }
+    }
+}
+
+private data class AuthGuideStep(val index: String, val headline: String, val detail: String)
+
+@Composable
+private fun AuthorizationGateCard(
+    displayName: String,
+    stage: Int,
+    dark: Boolean,
+    checking: Boolean,
+    notice: String,
+    onOpenManager: () -> Unit,
+    onConfirmAuthorized: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = P
+    val steps = remember(displayName) {
+        listOf(
+            AuthGuideStep("1", "打开 $displayName", "点下方按钮跳转，或从桌面手动进入"),
+            AuthGuideStep("2", "切换至超级用户页面", "在管理器底部导航进入授权列表"),
+            AuthGuideStep("3", "授予 DashRoot 权限", "找到 DashRoot，点击并勾选超级用户"),
+            AuthGuideStep("4", "返回并点击「已授权」", "回到本应用后由系统核验真实权限"),
+        )
+    }
+    val openButtonLabel = "打开 $displayName"
+
+    Surface(
+        modifier = modifier
+            .widthIn(max = 428.dp)
+            .fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = palette.card,
+        border = BorderStroke(1.dp, palette.line),
+        tonalElevation = 0.dp,
+        shadowElevation = 10.dp,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+        ) {
+            // 顶部紧凑状态眉栏：阶段胶囊 + 目标管理器标识，不照抄 ManagerGate 的大图标并排头
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(if (checking) palette.ink else palette.soft)
+                        .border(1.dp, if (checking) palette.ink else palette.line, CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (checking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            color = palette.inverse,
+                            strokeWidth = 1.6.dp,
+                        )
+                    } else {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(palette.ink))
+                    }
                     Text(
-                        "我们需要 Root 来执行必要操作，请手动进入 KernelSU 给予本应用权限：\n" +
-                            "1. 点击跳转或回到桌面手动打开 KernelSU\n" +
-                            "2. 切换至超级用户页面\n" +
-                            "3. 找到 DashRoot ，点击后勾选超级用户\n" +
-                            "4. 执行完上述操作后回到本应用，点击已授权"
+                        text = if (checking) "正在核验授权" else "阶段 $stage · 权限核验",
+                        color = if (checking) palette.inverse else palette.ink,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    if (dialog == AuthorizationDialog.CHECKING) {
-                        Spacer(Modifier.height(12.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = ink, strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("正在检测真实授权…", color = sub, fontSize = 13.sp)
+                }
+                Text(
+                    text = displayName,
+                    color = palette.sub,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Text(
+                text = "请在 $displayName 中完成授权",
+                color = palette.ink,
+                fontSize = 19.sp,
+                lineHeight = 25.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = "后续镜像读取与写入需要 Root 权限，请按以下顺序操作后返回验证。",
+                color = palette.sub,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            // 竖向轻节点时间轴步骤卡：一眼扫清 4 步动作
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(palette.soft)
+                    .border(1.dp, palette.line, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                steps.forEachIndexed { i, item ->
+                    val isLast = i == steps.lastIndex
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(
+                            Modifier.fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(21.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.card)
+                                    .border(1.dp, palette.line, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = item.index,
+                                    color = palette.ink,
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            if (!isLast) {
+                                Box(
+                                    Modifier
+                                        .width(1.dp)
+                                        .weight(1f)
+                                        .padding(vertical = 3.dp)
+                                        .background(palette.line),
+                                )
+                            }
+                        }
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .padding(bottom = if (isLast) 0.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = item.headline,
+                                color = palette.ink,
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = item.detail,
+                                color = palette.sub,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
                         }
                     }
-                    if (notice.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(notice, color = sub, fontSize = 13.sp)
+                }
+            }
+
+            // 检测态或失败提示条（柔和展开，不顶乱主布局）
+            LocalReveal(checking || notice.isNotBlank()) {
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.soft)
+                            .border(1.dp, palette.line, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        if (checking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                color = palette.ink,
+                                strokeWidth = 1.8.dp,
+                            )
+                            Text(
+                                text = "正在检测真实授权，请稍候…",
+                                color = palette.ink,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        } else {
+                            AssetIcon(
+                                if (dark) R.drawable.ic_info_dark else R.drawable.ic_info_light,
+                                null,
+                                Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = notice,
+                                modifier = Modifier.weight(1f),
+                                color = palette.ink,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                            )
+                        }
                     }
                 }
             }
-        },
-        dismissButton = {
-            if (exiting) {
-                TextButton(onClick = { dialogName = AuthorizationDialog.AUTHORIZE.name }) { Text("继续授权", color = sub) }
-            } else {
-                TextButton(enabled = dialog != AuthorizationDialog.CHECKING, onClick = ::openManager) {
-                    Text("跳转至KSU", color = sub)
-                }
+
+            Spacer(Modifier.height(18.dp))
+
+            // 底部并排双药丸按钮（左：跳管理器，右：确认已授权）
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AuthActionPill(
+                    label = openButtonLabel,
+                    primary = false,
+                    enabled = !checking,
+                    busy = false,
+                    onClick = onOpenManager,
+                    modifier = Modifier.weight(1f),
+                )
+                AuthActionPill(
+                    label = if (checking) "检测中…" else "已授权",
+                    primary = true,
+                    enabled = !checking,
+                    busy = checking,
+                    onClick = onConfirmAuthorized,
+                    modifier = Modifier.weight(1f),
+                )
             }
-        },
-        confirmButton = {
-            if (exiting) {
-                TextButton(onClick = { recordAuthorizationEvent(context, stage, "flow_cancelled"); onExit() }) {
-                    Text("退出流程", color = ink)
-                }
-            } else {
-                TextButton(
-                    enabled = dialog != AuthorizationDialog.CHECKING,
-                    onClick = { notice = ""; dialogName = AuthorizationDialog.CHECKING.name },
-                ) { Text("已授权", color = ink) }
+        }
+    }
+}
+
+@Composable
+private fun AuthorizationExitCard(
+    onContinue: () -> Unit,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = P
+    Surface(
+        modifier = modifier
+            .widthIn(max = 400.dp)
+            .fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = palette.card,
+        border = BorderStroke(1.dp, palette.line),
+        tonalElevation = 0.dp,
+        shadowElevation = 10.dp,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+        ) {
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(palette.soft)
+                    .border(1.dp, palette.line, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 3.5.dp),
+            ) {
+                Text(
+                    text = "中断确认",
+                    color = palette.ink,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
-        },
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "退出 Root 流程？",
+                color = palette.ink,
+                fontSize = 19.sp,
+                lineHeight = 25.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(7.dp))
+            Text(
+                text = "此时取消将退出当前任务，已保存的备份与中间文件会保留。",
+                color = palette.sub,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AuthActionPill(
+                    label = "继续授权",
+                    primary = false,
+                    enabled = true,
+                    busy = false,
+                    onClick = onContinue,
+                    modifier = Modifier.weight(1f),
+                )
+                AuthActionPill(
+                    label = "退出流程",
+                    primary = true,
+                    enabled = true,
+                    busy = false,
+                    onClick = onExit,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthActionPill(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean,
+    busy: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = P
+    val haptic = LocalHapticFeedback.current
+    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (!reducedMotion && pressed && enabled) 0.972f else 1f,
+        animationSpec = WizardMotion.PressSpring,
+        label = "auth-pill-scale",
     )
+    val bg = if (primary) palette.ink else palette.soft
+    val fg = if (primary) palette.inverse else palette.ink
+    val borderMod = if (primary) Modifier else Modifier.border(1.dp, palette.line, CircleShape)
+
+    Box(
+        modifier = modifier
+            .heightIn(min = 46.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+                alpha = if (enabled || busy) 1f else 0.48f
+            }
+            .clip(CircleShape)
+            .background(bg)
+            .then(borderMod)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    color = fg,
+                    strokeWidth = 1.8.dp,
+                )
+            }
+            Text(
+                text = label,
+                color = fg,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }

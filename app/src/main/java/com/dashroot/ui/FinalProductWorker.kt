@@ -59,14 +59,20 @@ internal object FinalProductWorker {
     private var job: Job? = null
 
     @Synchronized
-    fun start(context: Context, taskId: String, useFactoryVbmeta: Boolean = false) {
+    fun start(
+        context: Context,
+        taskId: String,
+        useFactoryVbmeta: Boolean = false,
+        expectedManager: String = "",
+    ) {
         if (mutable.value.taskId == taskId) return
         check(!mutable.value.running) { "上一轮处理仍在进行" }
         val app = context.applicationContext
+        val normalizedManager = expectedManager.takeIf { it.isNotBlank() }?.let(::supportedManager).orEmpty()
         mutable.value = FinalRun(taskId, running = true, message = "正在核对输入镜像", progress = 0f)
         job = scope.launch {
             try {
-                run(app, taskId, useFactoryVbmeta)
+                run(app, taskId, useFactoryVbmeta, normalizedManager)
             } catch (cancelled: CancellationException) {
                 mutable.value = FinalRun(taskId, message = "处理已停止。")
                 JournalQueue.enqueue(app) { it.append("用户停止了管理器镜像处理。", "FINAL_STOP") }
@@ -91,7 +97,12 @@ internal object FinalProductWorker {
         job?.cancel()
     }
 
-    private suspend fun run(app: Context, id: String, useFactoryVbmeta: Boolean) = withContext(Dispatchers.IO) {
+    private suspend fun run(
+        app: Context,
+        id: String,
+        useFactoryVbmeta: Boolean,
+        expectedManager: String,
+    ) = withContext(Dispatchers.IO) {
         val workspace = WorkspacePaths.prepare(app)
         // 显式按构建路径选择父 vbmeta：单阶段直通只读 FactoryImage/vbmeta.img（绝不碰可能残留的旧 ReSignedImage）；
         // 标准两阶段只读 ReSignedImage/vbmeta.img（绝不静默回退）。
@@ -116,7 +127,7 @@ internal object FinalProductWorker {
         log(app, "构建路径         ：" + if (useFactoryVbmeta) "单阶段直通(AOSP 信任链)" else "标准两阶段")
         log(app, "输入 vbmeta      ：" + vbmetaRel + "(" + vbmetaSrc.length() + " B，sha256=" + vbSha.take(16) + ")")
         log(app, "输入 init_boot   ：" + SRC_INIT_BOOT + "(" + initBootSrc.length() + " B，sha256=" + ibSha.take(16) + ")")
-        guardProducedByThisTask(workspace, vbSha, ibSha, sha256Of(factoryInitBoot), useFactoryVbmeta)
+        guardProducedByThisTask(workspace, vbSha, ibSha, sha256Of(factoryInitBoot), useFactoryVbmeta, expectedManager)
 
         val key: PrivateKey = app.assets.open("testkey_rsa4096.pk8").use { AvbResign.loadKey(it) }
         val keySha1 = AvbResign.sha1Hex(AvbResign.pubBlob(key))
@@ -125,7 +136,7 @@ internal object FinalProductWorker {
             // 纵深防御：动手重拼前复核系统版本确属 183 以下早期 A16，且 FactoryImage/vbmeta.img 通过 AOSP 信任链自检。
             val detected = readDeviceFacts()
             check(BuildRoutePolicy.isVersionEligible(detected.zuxosVersion, android.os.Build.VERSION.RELEASE)) {
-                "单阶段直通仅允许在 ZUXOS 1.5.10.183 以下的早期 Android 16 系统执行，当前系统(${detected.system})已停止。"
+                "单阶段直通要求系统版本为 Android 15(ZUXOS 1.1.10.043 ~ 1.1.11.263)或 Android 16(ZUXOS 1.5.10.004 ~ 1.5.10.182)，当前系统(${detected.system})未通过单阶段版本检查，已停止。"
             }
             val trust = AospTrustProbe.evaluate(File(workspace, ExportSlotTag.FACTORY_DIR), keySha1)
             check(trust.isSingleStage) { "单阶段直通复核未通过：${trust.reason}" }
@@ -176,12 +187,19 @@ internal object FinalProductWorker {
         moveAtomic(initBootTmp, initBootOut)
         moveAtomic(vbmetaTmp, vbmetaOut)
 
+        val expectedSpec = expectedManager.takeIf { it.isNotBlank() }?.let(ManagerCatalog::findById)
         val report = JSONObject()
             .put("format", "dashroot-final-product-v1")
             .put("task_id", id)
             .put("created_at_ms", System.currentTimeMillis())
             .put("mode", "non_chained")
             .put("build_route", if (useFactoryVbmeta) BuildRoute.SINGLE_STAGE_AOSP.wireName else BuildRoute.TWO_STAGE.wireName)
+            .apply {
+                if (expectedSpec != null) {
+                    put("manager_id", expectedSpec.id)
+                    put("manager_name", expectedSpec.displayName)
+                }
+            }
             .put("vbmeta_source", vbmetaRel)
             .put("vbmeta_source_sha256", vbSha)
             .put("init_boot_source", SRC_INIT_BOOT)
@@ -213,6 +231,7 @@ internal object FinalProductWorker {
         ibSha: String,
         factoryInitSha: String,
         useFactoryVbmeta: Boolean,
+        expectedManager: String = "",
     ) {
         val backupReport = File(File(workspace, "报告"), "factory-backup.json")
         check(backupReport.isFile) { "缺少原厂提取报告(factory-backup.json)，请重新提取镜像" }
@@ -243,6 +262,13 @@ internal object FinalProductWorker {
         }
         check(expectedPatchSrc.length == 64 && expectedPatchSrc == factoryInitSha) {
             "PatchedImage/init_boot.img 并非基于当前原厂 init_boot 修补(疑似上一轮残留)，请重新执行修补步骤"
+        }
+        val expectedSpec = expectedManager.takeIf { it.isNotBlank() }?.let(ManagerCatalog::findById)
+        val recordedManagerId = patchJson.optString("manager_id")
+        if (expectedSpec != null && recordedManagerId.isNotBlank()) {
+            check(recordedManagerId == expectedSpec.id) {
+                "PatchedImage/init_boot.img 属于其他管理器($recordedManagerId)，与当前所选 ${expectedSpec.displayName} 不一致，请重新执行修补步骤"
+            }
         }
 
         val expectedFactoryVb = backupImages[SRC_FACTORY_VBMETA].orEmpty()

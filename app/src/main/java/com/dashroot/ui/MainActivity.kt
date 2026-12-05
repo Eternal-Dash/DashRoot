@@ -258,6 +258,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 flowName = Flow.RESTART1.name
                 pageName = Page.OVERVIEW.name
                 taskSlotName = writtenStageOneSlot?.label.orEmpty()
+                manager = supportedManager(
+                    StageProgress.stageOneManager(context)
+                        ?: JournalQueue.snapshot(context)?.manager
+                        ?: manager
+                )
                 progress = 0; stepState = "READY"; gateActive = false; gatePassed = false; prepared = false; stageTwoRootOk = false; returnStep = null
                 operationMessage = if (running.slot != null && writtenStageOneSlot != null) {
                     "检测到设备已重启，但当前运行槽(${running.slot.label})与第一阶段写入槽(${writtenStageOneSlot.label})不一致，可能触发了自动切槽回退，已暂停进入第二阶段。"
@@ -282,7 +287,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             gates.backupAttempt = carried?.backupAttemptId.orEmpty()
             version = carried?.version?.takeIf { it.isNotBlank() && it != "未检测到" }
                 ?: deviceInfo.zuxosVersion ?: version
-            manager = supportedManager(manager)
+            manager = supportedManager(StageProgress.stageOneManager(context) ?: carried?.manager ?: manager)
             progress = 0; stepState = "READY"; gateActive = false; gatePassed = false; prepared = false; stageTwoRootOk = false; returnStep = null
             operationMessage = ""
             initialized = true
@@ -292,6 +297,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         // 固化镜像（单阶段直通或第二阶段）已写完并重启过：确认当前槽可读且未回退切槽后，再进入最终结果页。
         if (StageProgress.stageTwoComplete(context)) {
             val running = withContext(Dispatchers.IO) { readRunningSlot() }
+            manager = supportedManager(
+                StageProgress.stageTwoManager(context)
+                    ?: JournalQueue.snapshot(context)?.manager
+                    ?: manager
+            )
             gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
                 StageProgress.isStageTwoSingleStage(context),
                 deviceInfo.zuxosVersion,
@@ -329,7 +339,12 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         // 固化镜像写完了但还没重启：回到最终重启页。
         if (StageProgress.stageTwoPending(context)) {
             val running = withContext(Dispatchers.IO) { readRunningSlot() }
-            taskSlotName = running.slot?.label.orEmpty()
+            taskSlotName = StageProgress.stageTwoSlot(context)?.label ?: running.slot?.label.orEmpty()
+            manager = supportedManager(
+                StageProgress.stageTwoManager(context)
+                    ?: JournalQueue.snapshot(context)?.manager
+                    ?: manager
+            )
             gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
                 StageProgress.isStageTwoSingleStage(context),
                 deviceInfo.zuxosVersion,
@@ -344,6 +359,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         }
         // 第一阶段写完了但还没重启：回到重启页，别让用户以为进度丢了。
         if (StageProgress.stageOnePending(context)) {
+            manager = supportedManager(
+                StageProgress.stageOneManager(context)
+                    ?: JournalQueue.snapshot(context)?.manager
+                    ?: manager
+            )
             gates.singleStage = false
             flowName = Flow.RESTART1.name
             pageName = Page.OVERVIEW.name
@@ -498,9 +518,10 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         if (event != FlowEvent.FINISH) pageName = Page.OVERVIEW.name
         if (nextFlow == Flow.RESTART1) {
             // 第一阶段镜像已写完：记下"等用户重启"。重启后再打开应用直接落在第二阶段。
+            val selectedManager = supportedManager(manager)
             BootSlot.parse(taskSlotName)?.let { slot ->
                 scope.launch {
-                    withContext(Dispatchers.IO) { StageProgress.markStageOneBuilt(context, slot) }
+                    withContext(Dispatchers.IO) { StageProgress.markStageOneBuilt(context, slot, selectedManager) }
                     JournalQueue.enqueue(context) { it.append("第一阶段镜像已写入，等待重启设备", "STAGE1") }
                 }
             }
@@ -509,8 +530,9 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             // 固化镜像（单阶段直通或第二阶段）已写完：记下"等用户重启"，重启后打开应用直接看最终结果。
             val isSingle = gates.singleStage
             val slot = BootSlot.parse(taskSlotName)
+            val selectedManager = supportedManager(manager)
             scope.launch {
-                withContext(Dispatchers.IO) { StageProgress.markStageTwoBuilt(context, isSingle, slot) }
+                withContext(Dispatchers.IO) { StageProgress.markStageTwoBuilt(context, isSingle, slot, selectedManager) }
                 JournalQueue.enqueue(context) {
                     it.append(if (isSingle) "单阶段固化镜像已写入，等待重启设备" else "第二阶段镜像已写入，等待重启设备", "STAGE2")
                 }
@@ -599,9 +621,13 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     fun continueFromSelect() {
         if (gates.checking) return
         gates.checking = true
+        val selectedAtClick = supportedManager(manager)
         scope.launch {
             try {
-                val inspection = withContext(Dispatchers.IO) { inspectManager(context) }
+                val spec = ManagerCatalog.findById(selectedAtClick) ?: ManagerCatalog.default
+                val inspection = withContext(Dispatchers.IO) { inspectManager(context, spec) }
+                // 查询期间若用户切换了管理器或离开了选择页，丢弃过期检查结果，防止用 A 的结果放行 B。
+                if (flowName != Flow.SELECT.name || supportedManager(manager) != spec.legacyKey) return@launch
                 when {
                     inspection.requiresGate -> gates.managerGate = true
                     else -> {
@@ -657,6 +683,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         if (flow != Flow.HOME || guideTransitioning || startingTask) return
         startingTask = true
         gates.singleStage = false; gates.fastTrackNote = ""
+        manager = ManagerCatalog.default.legacyKey
         guideOrigin = origin
         pendingGuardStart = true
         // 先把画面推进去：点击后立刻看到过渡动画，设备读取留在后台完成，避免点击后停顿。
@@ -667,14 +694,13 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 val running = withContext(Dispatchers.IO) { readRunningSlot() }
                 deviceInfo = readDeviceFacts().copy(runningSlot = running.slot, slotDescription = running.description)
                 if (!deviceInfo.matchesPlannedRange) {
-                    taskNotice = "当前仅支持联想拯救者 Y700 四代(TB322FC)的 ZUXOS 1.5.10.004 ~ ZUXOS 1.5.10.358 版本。您仍可查看设备信息和导出日志。"
+                    taskNotice = "当前设备未通过适配检查。支持联想拯救者 Y700 四代(TB322FC)的 Android 15 全系正式版(ZUXOS 1.1.10.043 ~ 1.1.11.263)及 Android 16 全系正式版(ZUXOS 1.5.10.004 ~ 1.5.10.358)。您仍可查看设备信息和导出日志。"
                     return@launch
                 }
-                if (running.slot == null) { taskNotice = running.description; return@launch }
+                if (running.slot == null) { taskSlotName = ""; taskNotice = running.description; return@launch }
                 taskSlotName = running.slot.label
                 version = deviceInfo.zuxosVersion ?: "未检测到"
-                manager = "KernelSU"
-                val initial = WorkflowCheckpoint(Flow.SELECT.name, manager, version, 0, false, taskSlotName)
+                val initial = WorkflowCheckpoint(Flow.SELECT.name, supportedManager(manager), version, 0, false, taskSlotName)
                 JournalQueue.enqueue(context) { it.saveCheckpoint(initial, "开始任务：运行槽 $taskSlotName。") }
             } finally { startingTask = false }
         }
@@ -750,7 +776,12 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                             return@LaunchedEffect
                         }
                         // 进程级任务，结果由下面的 rootRun 观察者落到本步骤状态上；系统版本决定用哪份内置 profile。
-                        TempSessionWorker.start(context, gates.rootAttempt, version)
+                        TempSessionWorker.start(
+                            context,
+                            gates.rootAttempt,
+                            version,
+                            ManagerCatalog.findById(manager) ?: ManagerCatalog.default,
+                        )
                     }
                     JourneyStep.APP_GRANT -> {
                         operationMessage = "等待管理器授予 DashRoot 权限。"
@@ -774,11 +805,20 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                     }
                     JourneyStep.PREPARE_IMAGE -> {
                         // 只读 FactoryImage/init_boot.img，产物写 PatchedImage/init_boot.img。
-                        KsuPatchWorker.start(context, gates.patchAttempt)
+                        KsuPatchWorker.start(
+                            context,
+                            gates.patchAttempt,
+                            ManagerCatalog.findById(manager) ?: ManagerCatalog.default,
+                        )
                     }
                     JourneyStep.PROCESS_IMAGE -> {
                         // 非链式重签：单阶段直通读 FactoryImage/vbmeta.img，两阶段读 ReSignedImage/vbmeta.img。
-                        FinalProductWorker.start(context, gates.finalAttempt, useFactoryVbmeta = gates.singleStage && flow == Flow.RUN1)
+                        FinalProductWorker.start(
+                            context,
+                            gates.finalAttempt,
+                            useFactoryVbmeta = gates.singleStage && flow == Flow.RUN1,
+                            expectedManager = supportedManager(manager),
+                        )
                     }
                     JourneyStep.WRITE_FIRST -> {
                         check(gates.resignAttempt.isNotBlank()) { "缺少本轮重签任务标识，请先重新执行重签步骤。" }
@@ -787,7 +827,12 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                             ExportSlotTag.requireMatch(WorkspacePaths.root(), expected, readRunningSlot().slot)
                         }
                         // 整组写入 ReSignedImage → 当前运行槽；过程中的每条都进日志，结果由观察者落到本步骤状态。
-                        FirstWriteWorker.start(context, gates.writeAttempt, expectedResignTaskId = gates.resignAttempt)
+                        FirstWriteWorker.start(
+                            context,
+                            gates.writeAttempt,
+                            expectedResignTaskId = gates.resignAttempt,
+                            manager = supportedManager(manager),
+                        )
                     }
                     JourneyStep.WRITE_FINAL -> {
                         check(gates.finalAttempt.isNotBlank()) { "缺少本轮非链式重签任务标识，请先重新执行上一步。" }
@@ -817,6 +862,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                             gates.writeFinalAttempt,
                             expectedFinalTaskId = gates.finalAttempt,
                             expectedRoute = if (isSingleRoute) BuildRoute.SINGLE_STAGE_AOSP else BuildRoute.TWO_STAGE,
+                            manager = supportedManager(manager),
                         )
                     }
                 }
@@ -896,7 +942,14 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                     prepared = true
                     stepState = "DONE"
                     // 这里不再自动跳转任何界面：拿到临时 Root 后停在授权页，等用户自己点「跳转至KSU」。
-                    JournalQueue.enqueue(context) { it.append("临时 Root 已就绪，等待用户确认授权", "ROOT") }
+                    JournalQueue.enqueue(context) {
+                        val readyMsg = if (flow == Flow.RUN2) {
+                            "临时 Root 已就绪，下一步将核验已有授权"
+                        } else {
+                            "临时 Root 已就绪，等待用户确认授权"
+                        }
+                        it.append(readyMsg, "ROOT")
+                    }
                 } else stepState = "FAILED"
             }
         }
@@ -1161,6 +1214,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             if (gates.managerGate) {
                 ManagerInstallGate(
                     dark = currentDark,
+                    spec = ManagerCatalog.findById(manager) ?: ManagerCatalog.default,
                     onProceed = { gates.managerGate = false; transitionGuide { advance(FlowEvent.NEXT) } },
                     onDismiss = { gates.managerGate = false },
                 )
@@ -1193,7 +1247,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 )
             }
             if (unsupportedDialog == 1) AlertDialog(onDismissRequest = { unsupportedDialog = 0 }, modifier = Modifier.dialogEnter(), title = { Text("设备兼容性未确认") },
-                text = { Text("当前版本仅支持联想拯救者 Y700 四代(TB322FC)的 ZUXOS 1.5.10.004 ~ ZUXOS 1.5.10.358。您的设备可能不在适配范围内，但不排除检测出现偏差，请先核对设备型号和系统版本。\n\n您执意继续吗？") },
+                text = { Text("本工具支持联想拯救者 Y700 四代(TB322FC)的 Android 15 全系正式版(ZUXOS 1.1.10.043 ~ 1.1.11.263)及 Android 16 全系正式版(ZUXOS 1.5.10.004 ~ 1.5.10.358)。部分非正式版可能兼容，但尚未经过充分验证；当前设备兼容性未确认，请先核对设备型号、系统版本和内核构建串。\n\n您执意继续吗？") },
                 dismissButton = { TextButton(onClick = { unsupportedDialog = 0 }) { Text("否") } },
                 confirmButton = { TextButton(onClick = { unsupportedDialog = 2 }) { Text("是") } })
             if (unsupportedDialog == 2) AlertDialog(onDismissRequest = { unsupportedDialog = 0 }, modifier = Modifier.dialogEnter(), title = { Text("继续前请确认") },
@@ -1680,7 +1734,7 @@ private fun Device(modifier: Modifier, device: DetectedDevice) {
         Spacer(Modifier.height(10.dp))
         Meta("设备状态", when (device.support) {
             DeviceSupport.IN_PLANNED_RANGE -> "标识匹配 · 支持范围内"
-            DeviceSupport.OUTSIDE_PLANNED_RANGE -> "仅支持 1.5.10.004~358"
+            DeviceSupport.OUTSIDE_PLANNED_RANGE -> "未通过适配检查"
             DeviceSupport.UNDETERMINED -> "未检测到"
         })
     }

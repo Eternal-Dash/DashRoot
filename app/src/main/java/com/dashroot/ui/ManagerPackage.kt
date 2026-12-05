@@ -45,7 +45,6 @@ import java.security.MessageDigest
 internal const val BUILTIN_MANAGER_PACKAGE = "me.weishu.kernelsu"
 internal const val BUILTIN_MANAGER_VERSION = "3.3.1"
 internal const val BUILTIN_MANAGER_CODE = 32680L
-private const val releaseDigest = "b4a059ace71de2fa65cc7f12b1c58d55fc23ab25e057ee4230ce779742abe450"
 internal const val BUILTIN_MANAGER_SIGNER_SHA256 = "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6"
 
 internal fun ByteArray.hexDigest(): String = joinToString("") { "%02x".format(it) }
@@ -70,6 +69,7 @@ internal data class ManagerInspection(
     val installedVersionName: String? = null,
     val installedVersionCode: Long? = null,
     val signerTrusted: Boolean? = null,
+    val spec: ManagerSpec = ManagerCatalog.default,
 ) {
     /** 这些状态需要在点击「继续」时弹出安装/兼容性引导弹窗。 */
     val requiresGate: Boolean
@@ -83,7 +83,7 @@ internal data class ManagerInspection(
 
     /** 是否可以直接唤起内置 APK 安装或覆盖升级（签名不同或已装更新版本会被系统拒绝覆盖）。 */
     val canDirectInstallBuiltin: Boolean
-        get() = status in setOf(
+        get() = spec.hasCompleteBuiltinApk && status in setOf(
             ManagerInstallStatus.MISSING,
             ManagerInstallStatus.VERSION_OLDER,
             ManagerInstallStatus.PR_VARIANT,
@@ -105,7 +105,7 @@ internal data class ManagerInspection(
             ManagerInstallStatus.MISSING -> "未安装"
             ManagerInstallStatus.QUERY_RESTRICTED -> "系统限制查询"
             else -> {
-                val prefix = if (status == ManagerInstallStatus.PR_VARIANT) "KernelSU PR" else "KernelSU"
+                val prefix = if (status == ManagerInstallStatus.PR_VARIANT) spec.prDisplayName else spec.displayName
                 val version = installedVersionName?.trim()?.takeIf { it.isNotEmpty() }?.let {
                     if (it.startsWith("v", ignoreCase = true)) it else "v$it"
                 } ?: "版本未知"
@@ -116,12 +116,18 @@ internal data class ManagerInspection(
 
     val cardSummary: String
         get() = when (status) {
-            ManagerInstallStatus.MATCHED -> "$installedDisplay · 已核对正式版本与签名"
-            ManagerInstallStatus.MISSING -> "未安装 KernelSU 管理器"
-            ManagerInstallStatus.VERSION_OLDER -> "$installedDisplay · 低于内置 v$BUILTIN_MANAGER_VERSION，建议升级"
-            ManagerInstallStatus.VERSION_NEWER -> "$installedDisplay · 高于内置 v$BUILTIN_MANAGER_VERSION"
+            ManagerInstallStatus.MATCHED -> if (spec.builtinVersionCode != null) "$installedDisplay · 已核对正式版本与签名"
+            else "$installedDisplay · 已核对正式包签名"
+            ManagerInstallStatus.MISSING -> "未安装 ${spec.displayName} 管理器"
+            ManagerInstallStatus.VERSION_OLDER -> "$installedDisplay · 低于内置 v${spec.builtinVersionName}，建议升级"
+            ManagerInstallStatus.VERSION_NEWER ->
+                if (signerTrusted == true) "$installedDisplay · 高于内置 v${spec.builtinVersionName}，支持直接沿用(未逐版实测)"
+                else "$installedDisplay · 高于内置 v${spec.builtinVersionName}(签名未核验)"
             ManagerInstallStatus.SIGNATURE_MISMATCH ->
-                if (signerTrusted == false) "$installedDisplay · 签名与内置正式版不一致"
+                if (signerTrusted == false) {
+                    val reference = if (spec.hasCompleteBuiltinApk) "内置正式版" else "预期签名"
+                    "$installedDisplay · 签名与${reference}不一致"
+                }
                 else "$installedDisplay · 系统未提供签名信息"
             ManagerInstallStatus.PR_VARIANT -> "$installedDisplay · PR 测试版，未做配套核验"
             ManagerInstallStatus.QUERY_RESTRICTED -> "系统限制查询，可在管理器内自行查看版本"
@@ -134,15 +140,17 @@ internal fun classifyManagerPackage(
     versionName: String?,
     versionCode: Long,
     signerSha256List: List<String>?,
+    spec: ManagerSpec = ManagerCatalog.default,
 ): ManagerInspection {
-    val trusted = signerSha256List?.singleOrNull()?.equals(BUILTIN_MANAGER_SIGNER_SHA256, ignoreCase = true)
-    if (packageName != BUILTIN_MANAGER_PACKAGE) {
+    val trusted = signerSha256List?.singleOrNull()?.equals(spec.builtinSignerSha256, ignoreCase = true)
+    if (packageName != spec.officialPackage) {
         return ManagerInspection(
             status = ManagerInstallStatus.PR_VARIANT,
             installedPackage = packageName,
             installedVersionName = versionName,
             installedVersionCode = versionCode,
             signerTrusted = trusted,
+            spec = spec,
         )
     }
     if (trusted == false) {
@@ -152,11 +160,13 @@ internal fun classifyManagerPackage(
             installedVersionName = versionName,
             installedVersionCode = versionCode,
             signerTrusted = false,
+            spec = spec,
         )
     }
+    val builtinCode = spec.builtinVersionCode
     val status = when {
-        versionCode < BUILTIN_MANAGER_CODE -> ManagerInstallStatus.VERSION_OLDER
-        versionCode > BUILTIN_MANAGER_CODE -> ManagerInstallStatus.VERSION_NEWER
+        builtinCode != null && versionCode < builtinCode -> ManagerInstallStatus.VERSION_OLDER
+        builtinCode != null && versionCode > builtinCode -> ManagerInstallStatus.VERSION_NEWER
         trusted == null -> ManagerInstallStatus.SIGNATURE_MISMATCH
         else -> ManagerInstallStatus.MATCHED
     }
@@ -166,14 +176,15 @@ internal fun classifyManagerPackage(
         installedVersionName = versionName,
         installedVersionCode = versionCode,
         signerTrusted = trusted,
+        spec = spec,
     )
 }
 
 @Suppress("DEPRECATION")
-internal fun inspectManager(context: Context): ManagerInspection {
+internal fun inspectManager(context: Context, spec: ManagerSpec = ManagerCatalog.default): ManagerInspection {
     val pm = context.packageManager
     var restricted = false
-    for (name in managerPackages("KernelSU")) {
+    for (name in spec.candidatePackages) {
         val info = try {
             val flags = if (Build.VERSION.SDK_INT >= 28) {
                 PackageManager.GET_SIGNING_CERTIFICATES
@@ -202,29 +213,32 @@ internal fun inspectManager(context: Context): ManagerInspection {
             info.signatures?.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).hexDigest() }
         }
         val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-        return classifyManagerPackage(name, info.versionName, code, signers)
+        return classifyManagerPackage(name, info.versionName, code, signers, spec)
     }
     return ManagerInspection(
         status = if (restricted) ManagerInstallStatus.QUERY_RESTRICTED else ManagerInstallStatus.MISSING,
+        spec = spec,
     )
 }
 
-internal fun managerPresence(context: Context): ManagerPresence = when (inspectManager(context).status) {
+internal fun managerPresence(context: Context, spec: ManagerSpec = ManagerCatalog.default): ManagerPresence = when (inspectManager(context, spec).status) {
     ManagerInstallStatus.MISSING -> ManagerPresence.MISSING
     ManagerInstallStatus.QUERY_RESTRICTED -> ManagerPresence.UNKNOWN
     else -> ManagerPresence.INSTALLED
 }
 
 /** Keep the only file shared with the system installer in an app-private directory. */
-internal fun managerInstallerIntent(context: Context): Intent {
+internal fun managerInstallerIntent(context: Context, spec: ManagerSpec = ManagerCatalog.default): Intent {
+    check(spec.hasCompleteBuiltinApk) { "${spec.displayName} 未配置内置安装包" }
+    val asset = checkNotNull(spec.builtinApkAsset)
     val dir = File(context.cacheDir, "manager-installer")
     check(dir.isDirectory || dir.mkdirs()) { "无法创建安装文件目录" }
-    val apk = File(dir, "kernelsu-32680.apk")
+    val apk = File(dir, asset.substringAfterLast('/'))
     val writer = AtomicFile(apk)
     val digest = MessageDigest.getInstance("SHA-256")
     val stream = writer.startWrite()
     try {
-        context.assets.open("manager/kernelsu-32680.apk").use { input ->
+        context.assets.open(asset).use { input ->
             val buffer = ByteArray(64 * 1024)
             while (true) {
                 val size = input.read(buffer)
@@ -233,7 +247,7 @@ internal fun managerInstallerIntent(context: Context): Intent {
                 stream.write(buffer, 0, size)
             }
         }
-        check(digest.digest().hexDigest() == releaseDigest) { "内置管理器校验失败" }
+        check(digest.digest().hexDigest().equals(spec.builtinApkSha256, ignoreCase = true)) { "内置管理器校验失败" }
         writer.finishWrite(stream)
     } catch (failure: Exception) { writer.failWrite(stream); throw failure }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.managerfiles", apk)
@@ -242,7 +256,12 @@ internal fun managerInstallerIntent(context: Context): Intent {
 }
 
 @Composable
-internal fun ManagerPackageCard() {
+internal fun ManagerPackageCard(spec: ManagerSpec = ManagerCatalog.default) {
+    key(spec) { ManagerPackageCardContent(spec) }
+}
+
+@Composable
+private fun ManagerPackageCardContent(spec: ManagerSpec) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -272,7 +291,7 @@ internal fun ManagerPackageCard() {
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(revision) { inspection = withContext(Dispatchers.IO) { inspectManager(context) } }
+    LaunchedEffect(revision) { inspection = withContext(Dispatchers.IO) { inspectManager(context, spec) } }
     val installer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         revision++
         message = "已返回 DashRoot，安装状态以系统重新读取的结果为准。"
@@ -284,13 +303,13 @@ internal fun ManagerPackageCard() {
         scope.launch {
             try {
                 readPower(context).modificationPause?.let { message = it; return@launch }
-                val current = withContext(Dispatchers.IO) { inspectManager(context) }
+                val current = withContext(Dispatchers.IO) { inspectManager(context, spec) }
                 inspection = current
                 if (!current.canDirectInstallBuiltin) {
                     message = current.cardSummary
                     return@launch
                 }
-                val intent = withContext(Dispatchers.IO) { managerInstallerIntent(context) }
+                val intent = withContext(Dispatchers.IO) { managerInstallerIntent(context, spec) }
                 installer.launch(intent)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -326,7 +345,7 @@ internal fun ManagerPackageCard() {
                 Text("当前管理器检测", color = P.sub, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    current?.cardSummary ?: "正在读取 KernelSU 版本…",
+                    current?.cardSummary ?: "正在读取 ${spec.displayName} 版本…",
                     color = P.ink,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -336,8 +355,8 @@ internal fun ManagerPackageCard() {
             if (current?.canDirectInstallBuiltin == true) {
                 val actionLabel = when {
                     preparing -> "正在准备安装包…"
-                    current.status == ManagerInstallStatus.VERSION_OLDER -> "升级至 v$BUILTIN_MANAGER_VERSION"
-                    else -> "安装内置 KernelSU v$BUILTIN_MANAGER_VERSION"
+                    current.status == ManagerInstallStatus.VERSION_OLDER -> "升级至 v${spec.builtinVersionName}"
+                    else -> "安装内置 ${spec.displayName} v${spec.builtinVersionName}"
                 }
                 TextButton(enabled = !preparing && !awaitingSource && Build.VERSION.SDK_INT >= 31, onClick = {
                     if (context.packageManager.canRequestPackageInstalls()) presentInstall()

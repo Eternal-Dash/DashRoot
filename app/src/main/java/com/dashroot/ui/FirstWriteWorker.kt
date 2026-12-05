@@ -69,14 +69,20 @@ internal object FirstWriteWorker {
     private var job: Job? = null
 
     @Synchronized
-    fun start(context: Context, taskId: String, expectedResignTaskId: String = "") {
+    fun start(
+        context: Context,
+        taskId: String,
+        expectedResignTaskId: String = "",
+        manager: String = ManagerCatalog.default.legacyKey,
+    ) {
         if (mutable.value.taskId == taskId) return
         check(!mutable.value.running) { "上一轮写入仍在进行" }
         val app = context.applicationContext
+        val selectedManager = supportedManager(manager)
         mutable.value = WriteFirstRun(taskId, running = true, message = "正在核对 ReSignedImage", progress = 0f)
         job = scope.launch {
             try {
-                run(app, taskId, expectedResignTaskId)
+                run(app, taskId, expectedResignTaskId, selectedManager)
             } catch (cancelled: CancellationException) {
                 mutable.value = WriteFirstRun(taskId, message = "写入已停止。")
                 JournalQueue.enqueue(app) { it.append("用户停止了第一阶段写入。", "WRITE1_STOP") }
@@ -101,7 +107,12 @@ internal object FirstWriteWorker {
         job?.cancel()
     }
 
-    private suspend fun run(app: Context, id: String, expectedResignTaskId: String) = withContext(Dispatchers.IO) {
+    private suspend fun run(
+        app: Context,
+        id: String,
+        expectedResignTaskId: String,
+        selectedManager: String,
+    ) = withContext(Dispatchers.IO) {
         val workspace = WorkspacePaths.prepare(app)
         val source = File(workspace, "ReSignedImage")
         check(source.isDirectory) { "ReSignedImage 目录不存在，请先完成重签。" }
@@ -246,7 +257,7 @@ internal object FirstWriteWorker {
         }
 
         writeReport(workspace, id, slot, parts, records)
-        StageProgress.markStageOneBuilt(app, slot)
+        StageProgress.markStageOneBuilt(app, slot, manager = selectedManager)
         val message = "已把 ReSignedImage 的 " + plan.size + " 个镜像写入 " + slot.label +
             " 槽；每个分区都先备份再读回校验。"
         mutable.value = WriteFirstRun(id, succeeded = true, message = message, progress = 1f)

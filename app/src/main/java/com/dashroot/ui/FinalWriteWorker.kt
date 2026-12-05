@@ -101,14 +101,16 @@ internal object FinalWriteWorker {
         taskId: String,
         expectedFinalTaskId: String = "",
         expectedRoute: BuildRoute? = null,
+        manager: String = ManagerCatalog.default.legacyKey,
     ) {
         if (mutable.value.taskId == taskId) return
         check(!mutable.value.running) { "上一轮写入仍在进行" }
         val app = context.applicationContext
+        val selectedManager = supportedManager(manager)
         mutable.value = FinalWriteRun(taskId, running = true, message = "正在核对 FinalProduct", progress = 0f)
         job = scope.launch {
             try {
-                run(app, taskId, expectedFinalTaskId, expectedRoute)
+                run(app, taskId, expectedFinalTaskId, expectedRoute, selectedManager)
             } catch (cancelled: CancellationException) {
                 mutable.value = FinalWriteRun(taskId, message = "写入已停止。")
                 JournalQueue.enqueue(app) { it.append("用户停止了管理器镜像写入。", "WRITE2_STOP") }
@@ -138,6 +140,7 @@ internal object FinalWriteWorker {
         id: String,
         expectedFinalTaskId: String,
         expectedRoute: BuildRoute?,
+        selectedManager: String,
     ) = withContext(Dispatchers.IO) {
         val workspace = WorkspacePaths.prepare(app)
         val source = File(workspace, SRC_DIR)
@@ -147,7 +150,7 @@ internal object FinalWriteWorker {
         if (expectedRoute == BuildRoute.SINGLE_STAGE_AOSP) {
             val detected = readDeviceFacts()
             check(BuildRoutePolicy.isVersionEligible(detected.zuxosVersion, android.os.Build.VERSION.RELEASE)) {
-                "单阶段直通写入仅允许在 ZUXOS 1.5.10.183 以下的早期 Android 16 系统执行，当前系统(${detected.system})已停止。"
+                "单阶段直通写入要求系统版本为 Android 15(ZUXOS 1.1.10.043 ~ 1.1.11.263)或 Android 16(ZUXOS 1.5.10.004 ~ 1.5.10.182)，当前系统(${detected.system})未通过单阶段版本检查，已停止。"
             }
         }
 
@@ -185,7 +188,7 @@ internal object FinalWriteWorker {
             }
             Entry(file, node, file.length(), capacity, sha256Of(file))
         }
-        verifyFinalManifest(workspace, plan, expectedFinalTaskId, expectedRoute)
+        verifyFinalManifest(workspace, plan, expectedFinalTaskId, expectedRoute, selectedManager)
         mutable.value = mutable.value.copy(message = "整组核对通过，开始整组备份", progress = 0.05f)
 
         val backupDir = File(workspace, "Backup/" + slot.label)
@@ -262,7 +265,12 @@ internal object FinalWriteWorker {
 
         writeReport(workspace, id, slot, records)
         // 写入并读回全部成功后立刻落盘完成标记，仅在 commit 成功后再删除「写入中」标记。
-        val committed = StageProgress.markStageTwoBuilt(app, singleStage = expectedRoute == BuildRoute.SINGLE_STAGE_AOSP, slot = slot)
+        val committed = StageProgress.markStageTwoBuilt(
+            app,
+            singleStage = expectedRoute == BuildRoute.SINGLE_STAGE_AOSP,
+            slot = slot,
+            manager = selectedManager,
+        )
         if (committed) inProgressFile.delete() else log(app, "警告：阶段完成标记持久化失败，保留写入中标记供恢复核对")
         val message = "已把 FinalProduct 的 " + plan.size + " 个镜像写入 " + slot.label +
             " 槽(init_boot、vbmeta)；每个分区都先备份再读回校验，重启后生效。"
@@ -275,6 +283,7 @@ internal object FinalWriteWorker {
         plan: List<Entry>,
         expectedFinalTaskId: String,
         expectedRoute: BuildRoute?,
+        expectedManager: String = "",
     ) {
         val reportFile = File(File(workspace, "报告"), "final-product.json")
         check(reportFile.isFile) { "缺少最终产物报告(final-product.json)，请重新执行非链式重签。" }
@@ -283,6 +292,13 @@ internal object FinalWriteWorker {
         if (expectedFinalTaskId.isNotBlank()) {
             check(json.optString("task_id") == expectedFinalTaskId) {
                 "FinalProduct 不是本轮非链式重签的产物，请重新执行上一步。"
+            }
+        }
+        val expectedSpec = expectedManager.takeIf { it.isNotBlank() }?.let(ManagerCatalog::findById)
+        val recordedManagerId = json.optString("manager_id")
+        if (expectedSpec != null && recordedManagerId.isNotBlank()) {
+            check(recordedManagerId == expectedSpec.id) {
+                "FinalProduct 属于其他管理器($recordedManagerId)，与当前所选 ${expectedSpec.displayName} 不一致，请重新执行修补与非链式重签。"
             }
         }
         if (expectedRoute != null) {

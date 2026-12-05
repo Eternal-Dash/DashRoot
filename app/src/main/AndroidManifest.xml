@@ -14,6 +14,8 @@
         <package android:name="com.kowx712.supermanager" />
         <package android:name="me.weishu.kernelsu" />
         <package android:name="me.weishu.kernelsu.pr" />
+        <package android:name="com.sukisu.nova" />
+        <package android:name="com.sukisu.nova.pr" />
     </queries>
     <application android:allowBackup="false" android:requestLegacyExternalStorage="true" android:label="DashRoot" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/AppTheme" android:supportsRtl="true">
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.managerfiles" android:exported="false" android:grantUriPermissions="true">

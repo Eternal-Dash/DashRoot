@@ -34,4 +34,5 @@ internal fun slotPauseReason(start: BootSlot?, current: BootSlot?): String? = wh
 
 internal val factoryPartitionBases = listOf("abl", "boot", "init_boot", "recovery", "vbmeta", "vbmeta_system")
 internal fun selectedPartitionNames(slot: BootSlot): List<String> = factoryPartitionBases.map { it + slot.suffix }
-internal fun supportedManager(value: String): String = "KernelSU"
+internal fun supportedManager(value: String): String =
+    ManagerCatalog.findById(value)?.takeIf { it.enabled }?.legacyKey ?: ManagerCatalog.default.legacyKey

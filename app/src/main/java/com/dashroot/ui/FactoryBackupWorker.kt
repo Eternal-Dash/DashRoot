@@ -111,7 +111,7 @@ internal object FactoryBackupWorker {
                         it.append(trust.reason, if (trust.isSingleStage) "ROUTE_FAST_TRACK" else "ROUTE_TWO_STAGE")
                     }
                     val routeTail = if (trust.isSingleStage) {
-                        "检测到当前早期 A16 系统原生采用 AOSP 信任链(${trust.vbmetaKeySha1.take(12)})，已自动切换为单阶段直通：将跳过换 ABL 与中间重启，直接修补并固化。"
+                        "检测到当前系统原生采用 AOSP 信任链(${trust.vbmetaKeySha1.take(12)})，已自动切换为单阶段直通：将跳过换 ABL 与中间重启，直接修补并固化。"
                     } else {
                         "将按标准两阶段流程继续。"
                     }
