@@ -1,12 +1,14 @@
 package com.dashroot.ui
 
 import android.animation.ValueAnimator
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -31,7 +33,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -45,9 +50,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -55,6 +62,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -1892,78 +1900,191 @@ private fun StagePreparation(
             )
         },
         supporting = {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(P.card)
-                    .border(1.dp, P.line, RoundedCornerShape(24.dp))
-                    .padding(20.dp)
-            ) {
-                Text(if (isSingleTrack) "本次流程内容" else "本阶段内容", color = P.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(if (steps.size >= 7) 11.dp else 14.dp))
-                val lineColor = P.line
-                Box(Modifier.fillMaxWidth()) {
-                    if (steps.size > 1) {
-                        Canvas(
-                            Modifier
-                                .matchParentSize()
-                                .padding(start = 12.dp, top = 16.dp, bottom = 16.dp)
-                        ) {
-                            drawLine(
-                                color = lineColor,
-                                start = Offset(0f, 0f),
-                                end = Offset(0f, size.height),
-                                strokeWidth = 1.5.dp.toPx(),
-                            )
-                        }
+            StageStepsPreviewCard(
+                title = if (isSingleTrack) "本次流程内容" else "本阶段内容",
+                steps = steps,
+            )
+        },
+    )
+}
+
+/**
+ * 准备页右侧的流程步骤预览卡：
+ * - 统一把步骤列表视口高度限制在接近双阶段第一阶段（6 步）的体量内，避免单阶段直通或后续扩展步骤把卡片撑得过高；
+ * - 超过视口时自动呈现上下轻渐隐边缘，支持用户随时手动上下滑动；
+ * - 无操作闲置后以轻柔匀速自动往返滚动展示全部步骤，用户触碰或拖动即刻暂停把控制权还给用户。
+ */
+@Composable
+private fun StageStepsPreviewCard(
+    title: String,
+    steps: List<PreviewStep>,
+) {
+    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
+    val listScroll = rememberScrollState()
+    val dragged by listScroll.interactionSource.collectIsDraggedAsState()
+    var lastTouchUptime by remember { mutableLongStateOf(0L) }
+    val canScroll by remember { derivedStateOf { listScroll.maxValue > 0 } }
+
+    LaunchedEffect(listScroll, steps.size, dragged, reducedMotion, lastTouchUptime) {
+        if (reducedMotion || dragged) return@LaunchedEffect
+        // 等首帧完成测量，拿到真实的 maxValue。
+        withFrameNanos { }
+        withFrameNanos { }
+        if (listScroll.maxValue <= 0) return@LaunchedEffect
+        val initialDelay = if (lastTouchUptime == 0L) 2000L else 2800L
+        delay(initialDelay)
+        while (true) {
+            val max = listScroll.maxValue
+            if (max <= 0) break
+
+            if (listScroll.value < max) {
+                val dist = max - listScroll.value
+                val downMs = (dist * 24L).coerceIn(2200L, 9500L).toInt()
+                listScroll.animateScrollTo(max, tween(durationMillis = downMs, easing = LinearEasing))
+                delay(1800L)
+            }
+
+            val upMs = (listScroll.value * 10L).coerceIn(1100L, 3200L).toInt()
+            listScroll.animateScrollTo(0, tween(durationMillis = upMs, easing = FastOutSlowInEasing))
+            delay(2400L)
+        }
+    }
+
+    val cardBg = P.card
+    val lineColor = P.line
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(cardBg)
+            .border(1.dp, P.line, RoundedCornerShape(24.dp))
+            .padding(20.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(title, color = P.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            if (canScroll) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(P.soft)
+                        .border(1.dp, P.line, RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "可滚动 · ${steps.size} 步",
+                        color = P.sub,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 248.dp, max = 304.dp)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        lastTouchUptime = SystemClock.uptimeMillis()
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(if (steps.size >= 7) 9.dp else 12.dp)) {
-                        steps.forEachIndexed { index, item ->
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                }
+                .drawWithContent {
+                    drawContent()
+                    val fadeH = 22.dp.toPx()
+                    if (listScroll.canScrollBackward) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(cardBg, Color.Transparent),
+                                startY = 0f,
+                                endY = fadeH,
+                            ),
+                            topLeft = Offset.Zero,
+                            size = Size(size.width, fadeH),
+                        )
+                    }
+                    if (listScroll.canScrollForward) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, cardBg),
+                                startY = size.height - fadeH,
+                                endY = size.height,
+                            ),
+                            topLeft = Offset(0f, size.height - fadeH),
+                            size = Size(size.width, fadeH),
+                        )
+                    }
+                }
+                .verticalScroll(listScroll),
+        ) {
+            Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                if (steps.size > 1) {
+                    Canvas(
+                        Modifier
+                            .matchParentSize()
+                            .padding(start = 12.dp, top = 16.dp, bottom = 16.dp)
+                    ) {
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(0f, 0f),
+                            end = Offset(0f, size.height),
+                            strokeWidth = 1.5.dp.toPx(),
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    steps.forEachIndexed { index, item ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(P.soft)
+                                    .border(1.dp, P.line, CircleShape),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(P.soft)
-                                        .border(1.dp, P.line, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${index + 1}",
-                                        color = P.ink,
-                                        fontSize = 11.sp,
-                                        lineHeight = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        style = TextStyle(fontFeatureSettings = "tnum"),
-                                    )
-                                }
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        color = P.ink,
-                                        fontSize = 14.sp,
-                                        lineHeight = 20.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = item.summary,
-                                        color = P.sub,
-                                        fontSize = 12.sp,
-                                        lineHeight = 17.sp,
-                                    )
-                                }
+                                Text(
+                                    text = "${index + 1}",
+                                    color = P.ink,
+                                    fontSize = 11.sp,
+                                    lineHeight = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    color = P.ink,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = item.summary,
+                                    color = P.sub,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
                             }
                         }
                     }
                 }
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -2051,7 +2172,8 @@ private fun RestartPage(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "重启后回到本应用时，会自动跳转到当前进度，您无需顾虑丢失进度。\n" +
-                        "重启后临时 Root 将会失效，第二阶段会再次获取。",
+                        "重启后临时 Root 将会失效，第二阶段会再次获取。\n" +
+                        "开机解锁进入桌面后，建议稍等 3～5 秒待系统稳定，再打开本应用。",
                     color = P.sub,
                     fontSize = 13.sp,
                     lineHeight = 21.sp,
@@ -2112,6 +2234,7 @@ private fun RestartPage(
                     if (kpmEnabled) "三个分区都做了整份备份与写后读回校验，KPatch-Next 模块将在重启后生效"
                     else "两个分区都做了整份备份与写后读回校验"
                 )
+                add("开机解锁进入桌面后，建议稍等 3～5 秒待系统稳定，再打开应用查看结果")
             }.forEach { line ->
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 6.dp),

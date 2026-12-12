@@ -781,7 +781,7 @@ internal fun ManagerGateOlderDarkPreview() {
 @androidx.compose.ui.tooling.preview.Preview(name = "KernelSU 弹窗 · 签名不一致(浅色)", widthDp = 500, heightDp = 600, showBackground = true)
 @Composable
 internal fun ManagerGateSignatureMismatchLightPreview() {
-    val state = ManagerInspection(ManagerInstallStatus.SIGNATURE_MISMATCH, BUILTIN_MANAGER_PACKAGE, "v3.3.1", 32680L, false)
+    val state = ManagerInspection(ManagerInstallStatus.SIGNATURE_MISMATCH, BUILTIN_MANAGER_PACKAGE, "v3.3.2", 32767L, false)
     ManagerGatePreviewHost(dark = false) {
         ManagerInstallGateCard(
             dark = false,

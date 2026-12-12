@@ -27,7 +27,7 @@
 
 欢迎页、选型页与安装引导弹窗统一调用 `inspectManager(context, spec)` 检测所选管理器的已安装版本与签名：
 
-- 内置配套正式版：KernelSU `v3.3.1`(`me.weishu.kernelsu`, `versionCode 32680`) · SukiSU Nova `v3.0.0`(`com.sukisu.nova`, `versionCode 35000`)。
+- 内置配套正式版：KernelSU `v3.3.2`(`me.weishu.kernelsu`, `versionCode 32767`) · SukiSU Nova `v3.0.0`(`com.sukisu.nova`, `versionCode 35000`)。
 - 状态分型：`MATCHED`(版本与签名一致，直接放行)、`MISSING`(未安装，必须安装后继续)、`VERSION_OLDER`(支持直接覆盖升级)、`VERSION_NEWER`(禁止降级覆盖，可沿用高版本继续并附温和兼容性提醒)、`SIGNATURE_MISMATCH`(签名不一致，明确提示无法直接覆盖)、`PR_VARIANT`(管理器测试分支包)、`QUERY_RESTRICTED`(系统限制查询包信息)。
 - 安装流程始终经由 Android 系统安装器与「安装未知应用」权限页确认；弹窗通过 `InstallGatePhase` 状态机与 `ON_RESUME` 生命周期恢复机制处理取消安装、拒绝授权与前后台切换，避免滞留加载态。
 

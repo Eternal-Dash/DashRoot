@@ -21,7 +21,7 @@ class ManagerInspectionTest {
         assertFalse(result.canDirectInstallBuiltin)
         assertTrue(result.canContinueWithCurrent)
         assertEquals(true, result.signerTrusted)
-        assertEquals("KernelSU v3.3.1 (32680)", result.installedDisplay)
+        assertEquals("KernelSU v3.3.2 (32767)", result.installedDisplay)
     }
 
     @Test
@@ -77,7 +77,7 @@ class ManagerInspectionTest {
     fun classifiesPrVariantSeparatelyFromOfficialPackage() {
         val pr = classifyManagerPackage(
             packageName = "me.weishu.kernelsu.pr",
-            versionName = "3.3.1-pr",
+            versionName = "3.3.2-pr",
             versionCode = BUILTIN_MANAGER_CODE,
             signerSha256List = listOf(BUILTIN_MANAGER_SIGNER_SHA256),
         )
@@ -104,14 +104,14 @@ class ManagerInspectionTest {
             ManagerGateCopy(
                 badge = "未安装",
                 title = "需要先安装 KernelSU",
-                body = "您的设备尚未安装 KernelSU 管理器。请通过系统安装界面安装内置正式版 v3.3.1，完成后返回本应用即可继续。",
-                primaryInstallLabel = "安装内置 KernelSU v3.3.1",
+                body = "您的设备尚未安装 KernelSU 管理器。请通过系统安装界面安装内置正式版 v3.3.2，完成后返回本应用即可继续。",
+                primaryInstallLabel = "安装内置 KernelSU v3.3.2",
             ),
             managerGateCopy(missing),
         )
         val older = ManagerInspection(ManagerInstallStatus.VERSION_OLDER, BUILTIN_MANAGER_PACKAGE, "1.0.5", 12080L, true)
-        assertEquals("KernelSU v1.0.5 (12080) · 低于内置 v3.3.1，建议升级", older.cardSummary)
-        assertTrue(managerGateCopy(older).body.contains("v3.3.1 (32680)"))
+        assertEquals("KernelSU v1.0.5 (12080) · 低于内置 v3.3.2，建议升级", older.cardSummary)
+        assertTrue(managerGateCopy(older).body.contains("v3.3.2 (32767)"))
     }
 
     @Test
@@ -152,11 +152,11 @@ class ManagerInspectionTest {
             ManagerInspection(ManagerInstallStatus.MISSING),
             ManagerInspection(ManagerInstallStatus.VERSION_OLDER, BUILTIN_MANAGER_PACKAGE, "1.0.5", 12080L, true),
             ManagerInspection(ManagerInstallStatus.VERSION_NEWER, BUILTIN_MANAGER_PACKAGE, "3.4.0", 33000L, true),
-            ManagerInspection(ManagerInstallStatus.SIGNATURE_MISMATCH, BUILTIN_MANAGER_PACKAGE, "3.3.1", 32680L, false),
-            ManagerInspection(ManagerInstallStatus.SIGNATURE_MISMATCH, BUILTIN_MANAGER_PACKAGE, "3.3.1", 32680L, null),
-            ManagerInspection(ManagerInstallStatus.PR_VARIANT, "me.weishu.kernelsu.pr", "3.3.1", 32680L, false),
+            ManagerInspection(ManagerInstallStatus.SIGNATURE_MISMATCH, BUILTIN_MANAGER_PACKAGE, "3.3.2", 32767L, false),
+            ManagerInspection(ManagerInstallStatus.SIGNATURE_MISMATCH, BUILTIN_MANAGER_PACKAGE, "3.3.2", 32767L, null),
+            ManagerInspection(ManagerInstallStatus.PR_VARIANT, "me.weishu.kernelsu.pr", "3.3.2", 32767L, false),
             ManagerInspection(ManagerInstallStatus.QUERY_RESTRICTED),
-            ManagerInspection(ManagerInstallStatus.MATCHED, BUILTIN_MANAGER_PACKAGE, "3.3.1", 32680L, true),
+            ManagerInspection(ManagerInstallStatus.MATCHED, BUILTIN_MANAGER_PACKAGE, "3.3.2", 32767L, true),
         )
         for (sample in samples) {
             val copy = managerGateCopy(sample)

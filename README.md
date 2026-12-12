@@ -4,7 +4,7 @@
 
 **面向联想拯救者 Y700 四代 (`TB322FC`) 未解锁 Bootloader 场景的可验证 Root 编排工具(支持 KernelSU / SukiSU Nova 与可选 KPM)**
 
-[![Version](https://img.shields.io/badge/Version-v1.3.0-181918?style=flat-square)](dist/%E4%BA%A4%E4%BB%98%E8%AF%B4%E6%98%8E.md)
+[![Version](https://img.shields.io/badge/Version-v1.3.1-181918?style=flat-square)](dist/%E4%BA%A4%E4%BB%98%E8%AF%B4%E6%98%8E.md)
 [![Package](https://img.shields.io/badge/Package-com.eternal.root-2B2D2B?style=flat-square)](#安装与构建)
 [![Device](https://img.shields.io/badge/Device-TB322FC%20(Y700%20Gen%204)-181918?style=flat-square)](#适配范围与前置条件)
 [![ZUXOS](https://img.shields.io/badge/ZUXOS-A15%201.1.10.043~1.1.11.263%20%7C%20A16%201.5.10.004~1.5.10.358-2B2D2B?style=flat-square)](#适配范围与前置条件)
@@ -25,7 +25,7 @@
 - **免解锁 Bootloader · 保留本机数据**：全程保持 Bootloader 锁定状态，无需清除用户数据，无解锁黄字警告。
 - **零外部设备 · 本机闭环编排**：无需电脑、无需数据线与 9008 工具，装上 APK 即可在平板端完成原厂备份、AVB 重签、管理器修补与分区固化。
 - **透明可控 · 四重安全护栏**：所有写入均强制执行「写前整份备份 → 槽位与指纹锁定 → `dd fsync` → 写后字节数与 SHA-256 读回比对」，异常即时中止。
-- **双管理器全内置 · 高版本兼容**：纯 Kotlin 复刻设备端 AVB 2.0 换钥重签、非链式重拼与流式链式重签；同时内置官方 **KernelSU `v3.3.1`** 与 **SukiSU Nova `v3.0.0`** 正式版 APK，并支持沿用设备端已安装的更高版本管理器(自动定位配套组件并给出温和兼容性提示)。
+- **双管理器全内置 · 高版本兼容**：纯 Kotlin 复刻设备端 AVB 2.0 换钥重签、非链式重拼与流式链式重签；同时内置官方 **KernelSU `v3.3.2`** 与 **SukiSU Nova `v3.0.0`** 正式版 APK，并支持沿用设备端已安装的更高版本管理器(自动定位配套组件并给出温和兼容性提示)。
 - **可选 KPM (`KPatch-Next` for LKM) 适配**：支持在修补管理器镜像后按需开启 KPM，原样内置 `KPatch-Next v0.13.5-2` 工具链与 `KPatch-Next-Module v0.0.1` 模块，本机完成原厂 `boot.img` 修补、纯 Kotlin 1 MiB 流式 AVB 链式重签(`CHAIN(boot)` 全字节公钥验收)与模块安装，跳过时零触碰 `boot` 分区。
 
 ---
@@ -42,7 +42,7 @@
 | **执行路径分流** | Android 15(`ZUXOS 1.1.10.043 ~ 1.1.11.263`)与早期 Android 16(`ZUXOS 1.5.10.004 ~ 1.5.10.182`)点击「开始构建」即按版本锁定**单阶段直通**(1 次重启，不改动 ABL，提取时复核原厂 AOSP 信任链兜底)；`1.5.10.183 ~ 1.5.10.358` 及未通过信任链校验的设备走**标准两阶段**(2 次重启)。两条路径均原生支持可选 KPM |
 | **Bootloader 状态** | 未解锁 (Locked Bootloader) |
 | **系统完整性** | 原厂分区完整、未自行改动，且设备当前未 Root |
-| **内置配套管理器** | KernelSU `v3.3.1` (`me.weishu.kernelsu`, `versionCode 32680`) · SukiSU Nova `v3.0.0` (`com.sukisu.nova`, `versionCode 35000`)；应用核验已安装管理器的版本与签名，支持按提示沿用更高版本 |
+| **内置配套管理器** | KernelSU `v3.3.2` (`me.weishu.kernelsu`, `versionCode 32767`) · SukiSU Nova `v3.0.0` (`com.sukisu.nova`, `versionCode 35000`)；应用核验已安装管理器的版本与签名，支持按提示沿用更高版本 |
 | **适配边界** | 其他机型、超出对应适配版本区间、内核构建串未收录或原厂分区已改动的设备，均不满足构建前置条件 |
 
 <sub>注：支持 Android 15 全系正式版及 Android 16 全系正式版。部分非正式版可能兼容，但尚未经过充分验证，实际兼容性以设备环境检测结果为参考，检测通过不代表运行结果得到保证。</sub>
@@ -144,11 +144,11 @@ DashRoot 根据系统版本与原厂信任链校验结果自动选择**单阶段
 
 | 项目 | 参数 |
 | --- | --- |
-| **版本** | `v1.3.0` (`versionCode 107`) |
+| **版本** | `v1.3.1` (`versionCode 108`) |
 | **包名** | `com.eternal.root` |
-| **文件名** | `DashRoot-1.3.0-release.apk` |
-| **文件体积** | `32,480,373 B` (`30.98 MiB`) |
-| **APK SHA-256** | `0fcb7657e27f5cb80f461a364dbe6f01ff7f422d2a50851771186c5eb4b3c8c3` |
+| **文件名** | `DashRoot-1.3.1-release.apk` |
+| **文件体积** | `34,023,177 B` (`32.45 MiB`) |
+| **APK SHA-256** | `2bb88e88257e27ca7f4f4f3393c61623411ca324a8e3447ca4a03b5b4fb17f3c` |
 | **签名证书 SHA-256** | `a442bbc1f231b5cf538deaca9a99ace9d5dfa3ec8d4d7e2567658b35dc81be31` |
 | **系统要求** | Android 8.0+ (`minSdk 26`), `targetSdk 35`, `compileSdk 36` |
 
@@ -183,7 +183,7 @@ DashRoot 站在诸多优秀开源项目与社区研究者的肩膀上，在此�
 
 | 上游项目 | 作者 / 维护者 | 开源协议 | 引用方式与使用边界 |
 | --- | --- | --- | --- |
-| **[KernelSU](https://github.com/tiann/KernelSU)** | weishu (`tiann`，田维术) | `GPL-3.0` | 直接原样分发官方 `v3.3.1` `libksud.so` 与配套管理器 APK(未改一字节)，用于临时会话 `late-load` 与 `init_boot` 修补。 |
+| **[KernelSU](https://github.com/tiann/KernelSU)** | weishu (`tiann`，田维术) | `GPL-3.0` | 直接原样分发官方 `v3.3.2` `libksud.so` 与配套管理器 APK(未改一字节)，用于临时会话 `late-load` 与 `init_boot` 修补。 |
 | **[SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** | SukiSU Nova 开源社区 | `GPL-3.0` | 直接原样内置官方 `v3.0.0` 正式版管理器 APK(未改一字节)，并按设备端已安装实例精准调用其配套 `ksud` 完成临时会话与 `init_boot` 修补。 |
 | **[KPatch-Next](https://github.com/KernelSU-Next/KPatch-Next)** | KernelSU-Next / bmax121 | `GPL-3.0` | 原样内置官方 `v0.13.5-2` (`libkptools.so` + `kpimg`) 与 `KPatch-Next-Module v0.0.1`，用于可选 KPM 流程的内核补丁注入与 LKM 模块加载。 |
 | **[GhostLock](https://github.com/YuKongA/ghostlock-app)** | YuKongA | `Apache-2.0` | 直接原样使用上游发布件(`libghostlock.so` / `libextract.so`)及二进制内核 profile 体系；DashRoot 在外层补充门禁校验与流程编排。 |
@@ -232,6 +232,6 @@ DashRoot 站在诸多优秀开源项目与社区研究者的肩膀上，在此�
 
 <br />
 
-<sub>✦ DashRoot v1.3.0 · GNU GPL-3.0 ✦</sub>
+<sub>✦ DashRoot v1.3.1 · GNU GPL-3.0 ✦</sub>
 
 </div>

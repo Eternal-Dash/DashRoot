@@ -56,8 +56,8 @@ internal object ManagerCatalog {
         builtinVersionName = BUILTIN_MANAGER_VERSION,
         builtinVersionCode = BUILTIN_MANAGER_CODE,
         builtinSignerSha256 = BUILTIN_MANAGER_SIGNER_SHA256,
-        builtinApkAsset = "manager/kernelsu-32680.apk",
-        builtinApkSha256 = "b4a059ace71de2fa65cc7f12b1c58d55fc23ab25e057ee4230ce779742abe450",
+        builtinApkAsset = "manager/kernelsu-32767.apk",
+        builtinApkSha256 = "6ec8cf9be90b88328e9298702b43be42c1d12f8843c34dddf8de6bee38115790",
         cliNaming = CliNaming.Fixed("libksud.so"),
         enabled = true,
     )

@@ -43,8 +43,8 @@ import java.io.File
 import java.security.MessageDigest
 
 internal const val BUILTIN_MANAGER_PACKAGE = "me.weishu.kernelsu"
-internal const val BUILTIN_MANAGER_VERSION = "3.3.1"
-internal const val BUILTIN_MANAGER_CODE = 32680L
+internal const val BUILTIN_MANAGER_VERSION = "3.3.2"
+internal const val BUILTIN_MANAGER_CODE = 32767L
 internal const val BUILTIN_MANAGER_SIGNER_SHA256 = "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6"
 
 internal fun ByteArray.hexDigest(): String = joinToString("") { "%02x".format(it) }

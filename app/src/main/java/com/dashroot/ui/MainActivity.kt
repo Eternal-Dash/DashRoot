@@ -1326,6 +1326,8 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             RebootConfirmDialog(
                 visible = gates.rebootConfirm,
                 stageOne = flow == Flow.RESTART1,
+                singleStage = gates.singleStage,
+                kpmEnabled = gates.kpmEnabled,
                 onDismiss = { gates.rebootConfirm = false },
                 onConfirm = { gates.rebootConfirm = false; rebootNow() },
             )
