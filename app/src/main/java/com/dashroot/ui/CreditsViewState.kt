@@ -38,6 +38,7 @@ internal fun CreditProject.point(): Offset = when (this) {
     CreditProject.DASHROOT -> Offset(.438f, .46f)
     CreditProject.PARTFLASHER -> Offset(.417f, .105f)
     CreditProject.AVBTOOL -> Offset(.151f, .401f)
+    CreditProject.KPATCH_NEXT -> Offset(.172f, .748f)
     CreditProject.KERNELSU -> Offset(.614f, .348f)
     CreditProject.GHOSTLOCK -> Offset(.55f, .767f)
     CreditProject.ANDROID_BOOTIMG -> Offset(.777f, .169f)

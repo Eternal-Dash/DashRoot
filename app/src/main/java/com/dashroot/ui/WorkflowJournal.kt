@@ -25,6 +25,10 @@ internal data class WorkflowCheckpoint(
     val finalAttemptId: String? = null,
     val writeFinalAttemptId: String? = null,
     val singleStage: Boolean = false,
+    val kpmDecision: String = KpmDecision.UNDECIDED.name,
+    val kpmPatchAttemptId: String? = null,
+    val kpmResignAttemptId: String? = null,
+    val kpmModuleAttemptId: String? = null,
 )
 
 internal data class WorkflowLogEntry(
@@ -123,6 +127,10 @@ internal class WorkflowJournal(context: Context) {
             .putString("final_attempt_id", value.finalAttemptId)
             .putString("write_final_attempt_id", value.writeFinalAttemptId)
             .putBoolean("single_stage", value.singleStage)
+            .putString("kpm_decision", value.kpmDecision)
+            .putString("kpm_patch_attempt_id", value.kpmPatchAttemptId)
+            .putString("kpm_resign_attempt_id", value.kpmResignAttemptId)
+            .putString("kpm_module_attempt_id", value.kpmModuleAttemptId)
             .putInt("checkpoint_boot_count", bootCount())
             .putBoolean("active", true).putBoolean("recovery_pending", false)
             .putString("process_token", processToken).putInt("process_pid", Process.myPid())
@@ -171,7 +179,11 @@ internal class WorkflowJournal(context: Context) {
             preferences.getString("write_attempt_id", null), preferences.getString("patch_attempt_id", null),
             preferences.getString("final_attempt_id", null),
             preferences.getString("write_final_attempt_id", null),
-            preferences.getBoolean("single_stage", false))
+            preferences.getBoolean("single_stage", false),
+            preferences.getString("kpm_decision", KpmDecision.UNDECIDED.name) ?: KpmDecision.UNDECIDED.name,
+            preferences.getString("kpm_patch_attempt_id", null),
+            preferences.getString("kpm_resign_attempt_id", null),
+            preferences.getString("kpm_module_attempt_id", null))
     }
 
     private fun pendingRecovery(): PendingRecovery? = checkpoint()?.let {

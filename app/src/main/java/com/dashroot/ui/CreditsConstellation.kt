@@ -480,6 +480,11 @@ private fun CreditsEdges(
                         cubicTo(a.x - 130.dp.toPx(), a.y - 31.dp.toPx(),
                             b.x + 103.dp.toPx(), b.y + 59.dp.toPx(), b.x, b.y)
                     }
+                    CreditProject.KPATCH_NEXT -> {
+                        moveTo(a.x - 30.dp.toPx(), a.y + 38.dp.toPx())
+                        cubicTo(a.x - 86.dp.toPx(), a.y + 78.dp.toPx(),
+                            b.x + 76.dp.toPx(), b.y - 34.dp.toPx(), b.x, b.y)
+                    }
                     CreditProject.KERNELSU -> {
                         moveTo(a.x + 32.dp.toPx(), a.y + 3.dp.toPx())
                         cubicTo(a.x + 97.dp.toPx(), a.y + 4.dp.toPx(),

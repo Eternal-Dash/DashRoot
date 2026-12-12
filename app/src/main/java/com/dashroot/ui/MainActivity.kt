@@ -222,7 +222,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     var detailName by rememberSaveable { mutableStateOf<String?>(null) }
     val detail = detailName?.let { name -> Page.entries.firstOrNull { it.name == name } }
     val creditsTransition = remember { CreditsTransition(detail == Page.CREDITS) }
-    val order = journeySteps(flow, gates.singleStage)
+    val order = journeySteps(flow, gates.singleStage, gates.kpmEnabled)
     val currentStep = order.getOrNull(progress)
     val requestStepStorage = rememberWorkspacePermissionRequest { granted ->
         if (stepState == "WAIT_STORAGE") {
@@ -297,11 +297,13 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         // 固化镜像（单阶段直通或第二阶段）已写完并重启过：确认当前槽可读且未回退切槽后，再进入最终结果页。
         if (StageProgress.stageTwoComplete(context)) {
             val running = withContext(Dispatchers.IO) { readRunningSlot() }
+            val savedSnap = JournalQueue.snapshot(context)
             manager = supportedManager(
                 StageProgress.stageTwoManager(context)
-                    ?: JournalQueue.snapshot(context)?.manager
+                    ?: savedSnap?.manager
                     ?: manager
             )
+            gates.kpmDecision = KpmDecision.parse(savedSnap?.kpmDecision)
             gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
                 StageProgress.isStageTwoSingleStage(context),
                 deviceInfo.zuxosVersion,
@@ -339,12 +341,14 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         // 固化镜像写完了但还没重启：回到最终重启页。
         if (StageProgress.stageTwoPending(context)) {
             val running = withContext(Dispatchers.IO) { readRunningSlot() }
+            val savedSnap = JournalQueue.snapshot(context)
             taskSlotName = StageProgress.stageTwoSlot(context)?.label ?: running.slot?.label.orEmpty()
             manager = supportedManager(
                 StageProgress.stageTwoManager(context)
-                    ?: JournalQueue.snapshot(context)?.manager
+                    ?: savedSnap?.manager
                     ?: manager
             )
+            gates.kpmDecision = KpmDecision.parse(savedSnap?.kpmDecision)
             gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
                 StageProgress.isStageTwoSingleStage(context),
                 deviceInfo.zuxosVersion,
@@ -389,18 +393,30 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             flowName = (Flow.entries.firstOrNull { it.name == checkpoint.flowName && it != Flow.HOME && it != Flow.COMPLETE } ?: Flow.PREPARE1).name
             val restoredFlow = Flow.valueOf(flowName)
             manager = supportedManager(checkpoint.manager); version = checkpoint.version
-            progress = restoreStepIndex(restoredFlow, checkpoint.stepKey, checkpoint.step, gates.singleStage)
+            val parsedDecision = KpmDecision.parse(checkpoint.kpmDecision)
+            gates.kpmDecision = if (
+                parsedDecision == KpmDecision.UNDECIDED &&
+                (checkpoint.stepKey == JourneyStep.PROCESS_IMAGE.name || checkpoint.stepKey == JourneyStep.WRITE_FINAL.name)
+            ) {
+                KpmDecision.SKIPPED
+            } else {
+                parsedDecision
+            }
+            progress = restoreStepIndex(restoredFlow, checkpoint.stepKey, checkpoint.step, gates.singleStage, gates.kpmEnabled)
             taskSlotName = checkpoint.runningSlot.orEmpty()
             gates.backupAttempt = checkpoint.backupAttemptId.orEmpty()
             gates.rootAttempt = checkpoint.rootAttemptId.orEmpty()
             gates.resignAttempt = checkpoint.resignAttemptId.orEmpty()
             gates.writeAttempt = checkpoint.writeAttemptId.orEmpty()
             gates.patchAttempt = checkpoint.patchAttemptId.orEmpty()
+            gates.kpmPatchAttempt = checkpoint.kpmPatchAttemptId.orEmpty()
+            gates.kpmResignAttempt = checkpoint.kpmResignAttemptId.orEmpty()
+            gates.kpmModuleAttempt = checkpoint.kpmModuleAttemptId.orEmpty()
             gates.finalAttempt = checkpoint.finalAttemptId.orEmpty()
             gates.writeFinalAttempt = checkpoint.writeFinalAttemptId.orEmpty()
             operationMessage = if (BootSlot.parse(taskSlotName) == null) "旧检查点没有起始槽标签，请退出此任务后重新开始。" else "请确认设备状态后继续。"
             pageName = Page.OVERVIEW.name; stepState = "READY"; gateActive = false; gatePassed = false; prepared = false; stageTwoRootOk = false; returnStep = null
-            val restoredStep = journeySteps(restoredFlow, gates.singleStage).getOrNull(progress)
+            val restoredStep = journeySteps(restoredFlow, gates.singleStage, gates.kpmEnabled).getOrNull(progress)
             if (restoredFlow == Flow.RUN1 && restoredStep == JourneyStep.EXPORT && backupRun.taskId == gates.backupAttempt && gates.backupAttempt.isNotBlank()) {
                 stepState = if (backupRun.running) "RUNNING" else if (backupRun.succeeded) "DONE" else "READY"
                 if (backupRun.succeeded) {
@@ -447,6 +463,9 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 JourneyStep.RESIGN_IMAGE -> resignRun.running && resignRun.taskId == gates.resignAttempt
                 JourneyStep.WRITE_FIRST -> writeRun.running && writeRun.taskId == gates.writeAttempt
                 JourneyStep.PREPARE_IMAGE -> patchRun.running && patchRun.taskId == gates.patchAttempt
+                JourneyStep.KPM_PREPARE -> KpmPatchWorker.status.value.running && KpmPatchWorker.status.value.taskId == gates.kpmPatchAttempt
+                JourneyStep.KPM_RESIGN -> KpmResignWorker.status.value.running && KpmResignWorker.status.value.taskId == gates.kpmResignAttempt
+                JourneyStep.KPM_MODULE -> KpmModuleWorker.status.value.running && KpmModuleWorker.status.value.taskId == gates.kpmModuleAttempt
                 JourneyStep.PROCESS_IMAGE -> finalRun.running && finalRun.taskId == gates.finalAttempt
                 JourneyStep.WRITE_FINAL -> finalWriteRun.running && finalWriteRun.taskId == gates.writeFinalAttempt
                 else -> false
@@ -457,6 +476,9 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 JourneyStep.RESIGN_IMAGE -> resignRun.succeeded && resignRun.taskId == gates.resignAttempt && gates.resignAttempt.isNotBlank()
                 JourneyStep.WRITE_FIRST -> writeRun.succeeded && writeRun.taskId == gates.writeAttempt && gates.writeAttempt.isNotBlank()
                 JourneyStep.PREPARE_IMAGE -> patchRun.succeeded && patchRun.taskId == gates.patchAttempt && gates.patchAttempt.isNotBlank()
+                JourneyStep.KPM_PREPARE -> KpmPatchWorker.status.value.succeeded && KpmPatchWorker.status.value.taskId == gates.kpmPatchAttempt && gates.kpmPatchAttempt.isNotBlank()
+                JourneyStep.KPM_RESIGN -> KpmResignWorker.status.value.succeeded && KpmResignWorker.status.value.taskId == gates.kpmResignAttempt && gates.kpmResignAttempt.isNotBlank()
+                JourneyStep.KPM_MODULE -> KpmModuleWorker.status.value.succeeded && KpmModuleWorker.status.value.taskId == gates.kpmModuleAttempt && gates.kpmModuleAttempt.isNotBlank()
                 JourneyStep.PROCESS_IMAGE -> finalRun.succeeded && finalRun.taskId == gates.finalAttempt && gates.finalAttempt.isNotBlank()
                 JourneyStep.WRITE_FINAL -> finalWriteRun.succeeded && finalWriteRun.taskId == gates.writeFinalAttempt && gates.writeFinalAttempt.isNotBlank()
                 else -> false
@@ -486,6 +508,10 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             gates.writeAttempt.takeIf { it.isNotBlank() }, gates.patchAttempt.takeIf { it.isNotBlank() },
             gates.finalAttempt.takeIf { it.isNotBlank() }, gates.writeFinalAttempt.takeIf { it.isNotBlank() },
             gates.singleStage,
+            gates.kpmDecision.name,
+            gates.kpmPatchAttempt.takeIf { it.isNotBlank() },
+            gates.kpmResignAttempt.takeIf { it.isNotBlank() },
+            gates.kpmModuleAttempt.takeIf { it.isNotBlank() },
         )
     } else null
     LaunchedEffect(liveCheckpoint) {
@@ -554,6 +580,9 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         FactoryRestoreWorker.cancel()
         FirstWriteWorker.cancel()
         KsuPatchWorker.cancel()
+        KpmPatchWorker.cancel()
+        KpmResignWorker.cancel()
+        KpmModuleWorker.cancel()
         FinalProductWorker.cancel()
         FinalWriteWorker.cancel()
         taskSlotName = ""; operationMessage = ""
@@ -641,22 +670,54 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         }
     }
     fun startStage() = transitionGuide {
-        if (flow == Flow.PREPARE1) { gates.singleStage = false; gates.fastTrackNote = "" }
+        if (flow == Flow.PREPARE1) {
+            gates.singleStage = BuildRoutePolicy.isVersionEligible(deviceInfo.zuxosVersion, Build.VERSION.RELEASE)
+            gates.fastTrackNote = ""
+        }
+        gates.kpmDecision = KpmDecision.UNDECIDED
+        gates.clearKpmAttempts()
         prepared = false; stageTwoRootOk = false; returnStep = null; operationMessage = ""
         progress = 0; stepState = "READY"; gateActive = false; gatePassed = false
         advance(FlowEvent.NEXT)
     }
     fun beginStep() {
         if (!guideTransitioning && (stepState == "READY" || stepState == "FAILED")) {
+            if (currentStep == JourneyStep.KPM_PREPARE) {
+                when (gates.kpmDecision) {
+                    KpmDecision.UNDECIDED -> return
+                    KpmDecision.SKIPPED -> {
+                        // 跳过 KPM：不插入条件步骤，直接切到「处理管理器镜像」。
+                        JournalQueue.enqueue(context) { it.append("用户选择跳过 KPM 支持，按常规流程继续。", "KPM_SKIP") }
+                        transitionGuide {
+                            val targetIdx = order.indexOf(JourneyStep.PROCESS_IMAGE)
+                            if (targetIdx >= 0) {
+                                progress = targetIdx
+                                operationMessage = ""
+                                stepState = "READY"
+                            }
+                        }
+                        return
+                    }
+                    KpmDecision.ENABLED -> {
+                        gates.kpmPatchAttempt = UUID.randomUUID().toString()
+                        gates.kpmResignAttempt = ""
+                        gates.kpmModuleAttempt = ""
+                        gates.finalAttempt = ""
+                        gates.writeFinalAttempt = ""
+                    }
+                }
+            }
             // 获取临时 Root：底部按钮直接开跑内置方案，页面里不再有第二条岔路。
             if (currentStep == JourneyStep.PREPARATION) gates.rootAttempt = UUID.randomUUID().toString()
             if (currentStep == JourneyStep.EXPORT && gatePassed) {
-                gates.singleStage = false; gates.fastTrackNote = ""
+                gates.fastTrackNote = ""
                 gates.backupAttempt = UUID.randomUUID().toString()
             }
             if (currentStep == JourneyStep.RESIGN_IMAGE) gates.resignAttempt = UUID.randomUUID().toString()
             if (currentStep == JourneyStep.WRITE_FIRST) gates.writeAttempt = UUID.randomUUID().toString()
             if (currentStep == JourneyStep.PREPARE_IMAGE) gates.patchAttempt = UUID.randomUUID().toString()
+            if (currentStep == JourneyStep.KPM_RESIGN) gates.kpmResignAttempt = UUID.randomUUID().toString()
+            if (currentStep == JourneyStep.KPM_MODULE) gates.kpmModuleAttempt = UUID.randomUUID().toString()
             if (currentStep == JourneyStep.PROCESS_IMAGE) gates.finalAttempt = UUID.randomUUID().toString()
             if (currentStep == JourneyStep.WRITE_FINAL) gates.writeFinalAttempt = UUID.randomUUID().toString()
             operationMessage = "正在检查任务标签与设备状态…"
@@ -682,7 +743,8 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     fun beginGuide(origin: Offset) {
         if (flow != Flow.HOME || guideTransitioning || startingTask) return
         startingTask = true
-        gates.singleStage = false; gates.fastTrackNote = ""
+        gates.singleStage = BuildRoutePolicy.isVersionEligible(deviceInfo.zuxosVersion, Build.VERSION.RELEASE)
+        gates.fastTrackNote = ""
         manager = ManagerCatalog.default.legacyKey
         guideOrigin = origin
         pendingGuardStart = true
@@ -693,6 +755,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 withContext(Dispatchers.IO) { StageProgress.clearAll(context) }
                 val running = withContext(Dispatchers.IO) { readRunningSlot() }
                 deviceInfo = readDeviceFacts().copy(runningSlot = running.slot, slotDescription = running.description)
+                gates.singleStage = BuildRoutePolicy.isVersionEligible(deviceInfo.zuxosVersion, Build.VERSION.RELEASE)
                 if (!deviceInfo.matchesPlannedRange) {
                     taskNotice = "当前设备未通过适配检查。支持联想拯救者 Y700 四代(TB322FC)的 Android 15 全系正式版(ZUXOS 1.1.10.043 ~ 1.1.11.263)及 Android 16 全系正式版(ZUXOS 1.5.10.004 ~ 1.5.10.358)。您仍可查看设备信息和导出日志。"
                     return@launch
@@ -730,11 +793,14 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 if (step == JourneyStep.RESIGN_IMAGE && resignRun.running && resignRun.taskId == gates.resignAttempt) return@LaunchedEffect
                 if (step == JourneyStep.WRITE_FIRST && writeRun.running && writeRun.taskId == gates.writeAttempt) return@LaunchedEffect
                 if (step == JourneyStep.PREPARE_IMAGE && patchRun.running && patchRun.taskId == gates.patchAttempt) return@LaunchedEffect
+                if (step == JourneyStep.KPM_PREPARE && KpmPatchWorker.status.value.running && KpmPatchWorker.status.value.taskId == gates.kpmPatchAttempt) return@LaunchedEffect
+                if (step == JourneyStep.KPM_RESIGN && KpmResignWorker.status.value.running && KpmResignWorker.status.value.taskId == gates.kpmResignAttempt) return@LaunchedEffect
+                if (step == JourneyStep.KPM_MODULE && KpmModuleWorker.status.value.running && KpmModuleWorker.status.value.taskId == gates.kpmModuleAttempt) return@LaunchedEffect
                 if (step == JourneyStep.PROCESS_IMAGE && finalRun.running && finalRun.taskId == gates.finalAttempt) return@LaunchedEffect
                 if (step == JourneyStep.WRITE_FINAL && finalWriteRun.running && finalWriteRun.taskId == gates.writeFinalAttempt) return@LaunchedEffect
                 val power = readPower(context)
                 if (step == JourneyStep.WRITE_FIRST || step == JourneyStep.WRITE_FINAL) power.modificationPause?.let { error(it) }
-                val earlier = requiredEarlierStep(flow, step, prepared, gatePassed, gates.singleStage)
+                val earlier = requiredEarlierStep(flow, step, prepared, gatePassed, gates.singleStage, gates.kpmEnabled)
                 if (earlier != null) {
                     returnStep = step.name
                     progress = order.indexOf(earlier)
@@ -811,6 +877,27 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                             ManagerCatalog.findById(manager) ?: ManagerCatalog.default,
                         )
                     }
+                    JourneyStep.KPM_PREPARE -> {
+                        // 只读 FactoryImage/boot.img，产物写 PatchedImage/boot.img。
+                        KpmPatchWorker.start(context, gates.kpmPatchAttempt)
+                    }
+                    JourneyStep.KPM_RESIGN -> {
+                        // 链式重签 PatchedImage/boot.img → FinalProduct/boot.img，并做父子 CHAIN(boot) 验收。
+                        KpmResignWorker.start(
+                            context,
+                            gates.kpmResignAttempt,
+                            useFactoryVbmeta = gates.singleStage && flow == Flow.RUN1,
+                            expectedPatchTaskId = gates.kpmPatchAttempt,
+                        )
+                    }
+                    JourneyStep.KPM_MODULE -> {
+                        // 通过所选管理器对应的 ksud 安装内置 KPatch-Next 模块。
+                        KpmModuleWorker.start(
+                            context,
+                            gates.kpmModuleAttempt,
+                            ManagerCatalog.findById(manager) ?: ManagerCatalog.default,
+                        )
+                    }
                     JourneyStep.PROCESS_IMAGE -> {
                         // 非链式重签：单阶段直通读 FactoryImage/vbmeta.img，两阶段读 ReSignedImage/vbmeta.img。
                         FinalProductWorker.start(
@@ -818,6 +905,8 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                             gates.finalAttempt,
                             useFactoryVbmeta = gates.singleStage && flow == Flow.RUN1,
                             expectedManager = supportedManager(manager),
+                            kpmEnabled = gates.kpmEnabled,
+                            expectedKpmResignTaskId = gates.kpmResignAttempt,
                         )
                     }
                     JourneyStep.WRITE_FIRST -> {
@@ -863,6 +952,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                             expectedFinalTaskId = gates.finalAttempt,
                             expectedRoute = if (isSingleRoute) BuildRoute.SINGLE_STAGE_AOSP else BuildRoute.TWO_STAGE,
                             manager = supportedManager(manager),
+                            kpmEnabled = gates.kpmEnabled,
                         )
                     }
                 }
@@ -879,15 +969,19 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             operationMessage = backupRun.message
             if (stepState == "RUNNING" && !backupRun.running) {
                 if (backupRun.succeeded) {
-                    gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
+                    val wasSingle = gates.singleStage
+                    val verifiedSingle = BuildRoutePolicy.isSingleStageAllowed(
                         backupRun.fastTrackAosp,
                         deviceInfo.zuxosVersion,
                         Build.VERSION.RELEASE,
                     )
+                    gates.singleStage = verifiedSingle
                     gates.fastTrackNote = backupRun.trustSummary
+                    if (wasSingle && !verifiedSingle) {
+                        infoNotice = "已提取原厂镜像，但检测到当前 vbmeta 未采用原厂 AOSP 签名，为保证安全已自动切换为标准两阶段流程。"
+                    }
                     stepState = "DONE"
                 } else {
-                    gates.singleStage = false
                     gates.fastTrackNote = ""
                     stepState = "FAILED"
                 }
@@ -968,9 +1062,18 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             }
         }
     }
+    KpmStepObserver(
+        initialized = initialized,
+        hasRecovery = recovery != null,
+        currentStep = currentStep,
+        stepState = stepState,
+        gates = gates,
+        onMessage = { operationMessage = it },
+        onState = { stepState = it },
+    )
     val homeRebootEnabled = initialized && recovery == null && !startingTask &&
         !restoreRun.running && !backupRun.running && !rootRun.running && !resignRun.running &&
-        !writeRun.running && !patchRun.running && !finalRun.running && !finalWriteRun.running
+        !writeRun.running && !patchRun.running && !gates.kpmRunning && !finalRun.running && !finalWriteRun.running
     val palette = animatedPalette(if (currentDark) Dark else Light)
     val materialColors = (if (currentDark) darkColorScheme() else lightColorScheme()).copy(
         primary = palette.ink, onPrimary = palette.inverse, surface = palette.card,
@@ -1130,6 +1233,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                                             JourneyStep.RESIGN_IMAGE -> resignRun.progress
                                             JourneyStep.WRITE_FIRST -> writeRun.progress
                                             JourneyStep.PREPARE_IMAGE -> patchRun.progress
+                                            JourneyStep.KPM_PREPARE, JourneyStep.KPM_RESIGN, JourneyStep.KPM_MODULE -> gates.kpmProgress
                                             JourneyStep.PROCESS_IMAGE -> finalRun.progress
                                             JourneyStep.WRITE_FINAL -> finalWriteRun.progress
                                             else -> 0f
@@ -1137,6 +1241,31 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                                         onReboot = { gates.rebootConfirm = true },
                                         finalRootState = finalRootState,
                                         singleStage = gates.singleStage,
+                                        kpmDecision = gates.kpmDecision,
+                                        onKpmDecision = { decision ->
+                                            if (currentStep == JourneyStep.KPM_PREPARE && stepState != "RUNNING") {
+                                                val previous = gates.kpmDecision
+                                                gates.kpmDecision = decision
+                                                if (decision == KpmDecision.SKIPPED && previous == KpmDecision.ENABLED) {
+                                                    KpmPatchWorker.cancel()
+                                                    KpmResignWorker.cancel()
+                                                    KpmModuleWorker.cancel()
+                                                    gates.clearKpmAttempts()
+                                                    gates.finalAttempt = ""
+                                                    gates.writeFinalAttempt = ""
+                                                    stepState = "READY"
+                                                    operationMessage = ""
+                                                    scope.launch(Dispatchers.IO) {
+                                                        runCatching {
+                                                            java.io.File(WorkspacePaths.root(), "${FinalProductWorker.OUT_DIR}/${KpmResignWorker.OUT_BOOT}").delete()
+                                                        }
+                                                    }
+                                                } else if (decision == KpmDecision.ENABLED && previous != KpmDecision.ENABLED) {
+                                                    stepState = "READY"
+                                                    operationMessage = ""
+                                                }
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -1933,6 +2062,58 @@ private fun HomeContentPreview(dark: Boolean) {
                     MainContent(Page.OVERVIEW, dark, false, emptyList(), homePreviewDevice, {}, {}, {}, {}, {}, "", {})
                 }
                 DashRootBottomNavigation(0, {}, dark) { 0f }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KpmStepObserver(
+    initialized: Boolean,
+    hasRecovery: Boolean,
+    currentStep: JourneyStep?,
+    stepState: String,
+    gates: FlowGates,
+    onMessage: (String) -> Unit,
+    onState: (String) -> Unit,
+) {
+    val patchRun by KpmPatchWorker.status.collectAsState()
+    val resignRun by KpmResignWorker.status.collectAsState()
+    val moduleRun by KpmModuleWorker.status.collectAsState()
+
+    LaunchedEffect(patchRun.running, resignRun.running, moduleRun.running) {
+        gates.kpmRunning = patchRun.running || resignRun.running || moduleRun.running
+    }
+    LaunchedEffect(patchRun, gates.kpmPatchAttempt, currentStep, initialized, hasRecovery) {
+        if (initialized && !hasRecovery && currentStep == JourneyStep.KPM_PREPARE &&
+            patchRun.taskId == gates.kpmPatchAttempt && gates.kpmPatchAttempt.isNotBlank()
+        ) {
+            gates.kpmProgress = patchRun.progress
+            onMessage(patchRun.message)
+            if (stepState == "RUNNING" && !patchRun.running) {
+                onState(if (patchRun.succeeded) "DONE" else "FAILED")
+            }
+        }
+    }
+    LaunchedEffect(resignRun, gates.kpmResignAttempt, currentStep, initialized, hasRecovery) {
+        if (initialized && !hasRecovery && currentStep == JourneyStep.KPM_RESIGN &&
+            resignRun.taskId == gates.kpmResignAttempt && gates.kpmResignAttempt.isNotBlank()
+        ) {
+            gates.kpmProgress = resignRun.progress
+            onMessage(resignRun.message)
+            if (stepState == "RUNNING" && !resignRun.running) {
+                onState(if (resignRun.succeeded) "DONE" else "FAILED")
+            }
+        }
+    }
+    LaunchedEffect(moduleRun, gates.kpmModuleAttempt, currentStep, initialized, hasRecovery) {
+        if (initialized && !hasRecovery && currentStep == JourneyStep.KPM_MODULE &&
+            moduleRun.taskId == gates.kpmModuleAttempt && gates.kpmModuleAttempt.isNotBlank()
+        ) {
+            gates.kpmProgress = moduleRun.progress
+            onMessage(moduleRun.message)
+            if (stepState == "RUNNING" && !moduleRun.running) {
+                onState(if (moduleRun.succeeded) "DONE" else "FAILED")
             }
         }
     }

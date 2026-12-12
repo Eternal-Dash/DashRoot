@@ -341,7 +341,7 @@ private fun AboutHeroShowcase(
                         }
                     }
                     Text(
-                        "未解锁 Bootloader 场景下的可验证两阶段 Root 编排工具",
+                        "未解锁 Bootloader 场景下的可验证 Root 编排工具（支持双管理器与可选 KPM）",
                         color = inverse.copy(alpha = 0.78f),
                         fontSize = 13.5.sp,
                         lineHeight = 20.sp,
@@ -404,21 +404,21 @@ private fun AboutStageMatrixCard(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("两阶段工作模型", color = P.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text("先替换信任链，再固化 Root 管理器，两次临时 Root 各司其职。", color = P.sub, fontSize = 12.5.sp)
+                Text("自适应构建模型", color = P.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("支持单阶段直通与标准两阶段，并可选开启 KPatch-Next (KPM) 链式重签与模块安装。", color = P.sub, fontSize = 12.5.sp)
             }
         }
 
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth >= 560.dp) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StagePillBlock("STAGE 01", "备份与信任链替换", "提取 6 份原厂分区 → 换钥重签 → 写入并重启", Modifier.weight(1f))
-                    StagePillBlock("STAGE 02", "修补与 Root 固化", "ksud 修补 init_boot → 非链式重拼 → 写入常驻", Modifier.weight(1f))
+                    StagePillBlock("STAGE 01", "备份与信任链准备", "提取 6 份原厂分区；非原生 AOSP 固件先换钥重签并重启", Modifier.weight(1f))
+                    StagePillBlock("STAGE 02 / 直通", "修补、KPM 与固化", "修补 init_boot → 可选 KPM 链式重签与装模块 → 写入最终镜像", Modifier.weight(1f))
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StagePillBlock("STAGE 01", "备份与信任链替换", "提取 6 份原厂分区 → 换钥重签 → 写入并重启", Modifier.fillMaxWidth())
-                    StagePillBlock("STAGE 02", "修补与 Root 固化", "ksud 修补 init_boot → 非链式重拼 → 写入常驻", Modifier.fillMaxWidth())
+                    StagePillBlock("STAGE 01", "备份与信任链准备", "提取 6 份原厂分区；非原生 AOSP 固件先换钥重签并重启", Modifier.fillMaxWidth())
+                    StagePillBlock("STAGE 02 / 直通", "修补、KPM 与固化", "修补 init_boot → 可选 KPM 链式重签与装模块 → 写入最终镜像", Modifier.fillMaxWidth())
                 }
             }
         }

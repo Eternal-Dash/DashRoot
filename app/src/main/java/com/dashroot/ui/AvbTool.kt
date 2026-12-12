@@ -256,29 +256,97 @@ internal object AvbTool {
     fun roundUp(v: Int, m: Int): Int = ((v + m - 1) / m) * m
     fun roundUp(v: Long, m: Long): Long = ((v + m - 1) / m) * m
 
-    /* ---------------- erase_footer ---------------- */
+    /* ---------------- erase_footer & 只读 footer 解析 ---------------- */
 
-    /** 若尾部有 AVB footer 则截断到 original_image_size；返回截断后的长度。 */
-    fun eraseFooter(file: File): Long {
-        RandomAccessFile(file, "rw").use { rf ->
+    internal data class FooterInfo(
+        val originalImageSize: Long,
+        val vbmetaOffset: Long,
+        val vbmetaSize: Long,
+    )
+
+    internal data class ChainedVerifyResult(
+        val partitionName: String,
+        val imageSize: Long,
+        val partitionSize: Long,
+        val rollbackIndex: Long,
+        val parentRollbackLocation: Int,
+        val algorithm: String,
+        val hashAlgorithm: String,
+        val publicKeySha1: String,
+    )
+
+    /** 只读解析末尾 64 B AVBf footer；没有尾部返回 null，有魔数但越界直接抛异常。 */
+    fun readFooter(file: File): FooterInfo? {
+        RandomAccessFile(file, "r").use { rf ->
             val len = rf.length()
-            if (len >= 64) {
-                val t = AvbResign.read(rf, len - 64, 64)
-                if (t[0] == 'A'.code.toByte() && t[1] == 'V'.code.toByte() &&
-                    t[2] == 'B'.code.toByte() && t[3] == 'f'.code.toByte()
-                ) {
-                    val orig = AvbResign.beLong(t, 12)
-                    if (orig > 0 && orig <= len) {
-                        rf.setLength(orig)
-                        return orig
-                    }
-                }
+            if (len < 64L) return null
+            val t = AvbResign.read(rf, len - 64L, 64)
+            if (t[0] != 'A'.code.toByte() || t[1] != 'V'.code.toByte() ||
+                t[2] != 'B'.code.toByte() || t[3] != 'f'.code.toByte()
+            ) {
+                return null
             }
-            return len
+            val orig = AvbResign.beLong(t, 12)
+            val voff = AvbResign.beLong(t, 20)
+            val vsize = AvbResign.beLong(t, 28)
+            if (orig <= 0L || orig > len - 64L || voff < orig || vsize < 256L || voff + vsize > len - 64L) {
+                throw IOException("AVB footer 偏移或长度越界(orig=$orig, voff=$voff, vsize=$vsize, len=$len)")
+            }
+            return FooterInfo(orig, voff, vsize)
         }
     }
 
-    /* ---------------- add_hash_footer ---------------- */
+    /** 提取镜像 AVB0 头部携带的完整公钥字节；未签名或无 AVB 头返回 null。 */
+    fun extractPublicKeyBytes(file: File): ByteArray? = RandomAccessFile(file, "r").use { rf ->
+        val loc = AvbResign.locate(rf) ?: return null
+        val hdr = AvbResign.read(rf, loc.voff, 256)
+        val h = AvbResign.Hdr.parse(hdr)
+        if (h.algo == 0 || h.pkSize <= 0) return null
+        val aux = AvbResign.read(rf, loc.voff + 256L + h.authSize, h.auxSize)
+        if (h.pkOff < 0 || h.pkOff + h.pkSize > aux.size) throw IOException("AVB 公钥区间越界")
+        aux.copyOfRange(h.pkOff, h.pkOff + h.pkSize)
+    }
+
+    /** 流式计算 Hash(salt || file[0:imageSize])，支持 sha256 / sha512，峰值堆内存恒定 1 MiB。 */
+    fun streamDigest(file: File, imageSize: Long, hashAlgorithm: String, salt: ByteArray): ByteArray {
+        val jca = when (hashAlgorithm.lowercase()) {
+            "sha256", "sha-256", "" -> "SHA-256"
+            "sha512", "sha-512" -> "SHA-512"
+            else -> throw IOException("不支持的载荷哈希算法：$hashAlgorithm")
+        }
+        val md = MessageDigest.getInstance(jca)
+        if (salt.isNotEmpty()) md.update(salt)
+        RandomAccessFile(file, "r").use { rf ->
+            if (imageSize < 0L || imageSize > rf.length()) {
+                throw IOException("摘要长度越界(imageSize=$imageSize, fileLen=${rf.length()})")
+            }
+            val buffer = ByteArray(1 shl 20)
+            var left = imageSize
+            rf.seek(0L)
+            while (left > 0L) {
+                val want = minOf(buffer.size.toLong(), left).toInt()
+                val read = rf.read(buffer, 0, want)
+                if (read <= 0) throw IOException("流式读取镜像提前结束")
+                md.update(buffer, 0, read)
+                left -= read
+            }
+        }
+        return md.digest()
+    }
+
+    /** 若尾部有 AVB footer 则截断到 original_image_size；返回截断后的长度。 */
+    fun eraseFooter(file: File): Long {
+        val footer = readFooter(file)
+        if (footer != null) {
+            RandomAccessFile(file, "rw").use { rf ->
+                rf.setLength(footer.originalImageSize)
+            }
+            return footer.originalImageSize
+        }
+        return file.length()
+    }
+
+    /* ---------------- add_hash_footer（纯流式，大镜像零 OOM） ---------------- */
 
     fun addHashFooter(
         file: File,
@@ -289,53 +357,232 @@ internal object AvbTool {
         rollbackIndex: Long,
         salt: ByteArray,
         propsRaw: List<ByteArray>,
+        hashAlgorithm: String? = null,
+        headerFlags: Int = 0,
+        rollbackIndexLocation: Int = 0,
     ) {
-        val imageSize = eraseFooter(file)
-        if (partitionSize % BLOCK != 0L) throw IOException("partition_size " + partitionSize + " 不是 " + BLOCK + " 的倍数")
+        if (partitionSize <= 0L || partitionSize % BLOCK != 0L) {
+            throw IOException("partition_size $partitionSize 不是 $BLOCK 的正倍数")
+        }
+        val existingFooter = readFooter(file)
+        val imageSize = existingFooter?.originalImageSize ?: file.length()
+        if (imageSize <= 0L) throw IOException("镜像有效载荷为空($partitionName)")
 
-        val payload = ByteArray(imageSize.toInt())
-        RandomAccessFile(file, "r").use { rf ->
-            rf.seek(0)
-            rf.readFully(payload)
+        val resolvedHashAlg = hashAlgorithm?.takeIf { it.isNotBlank() }?.lowercase()
+            ?: if (AvbResign.isSha512Algorithm(algId)) "sha512" else "sha256"
+        val digest = streamDigest(file, imageSize, resolvedHashAlg, salt)
+        val hashDesc = encodeHashDescriptor(partitionName, imageSize, resolvedHashAlg, salt, digest)
+        val descs = ArrayList<ByteArray>(1 + propsRaw.size).apply {
+            add(hashDesc)
+            addAll(propsRaw)
+        }
+        val vbmeta = buildVbmeta(descs, key, algId, rollbackIndex, headerFlags, rollbackIndexLocation, 0)
+        val vbmetaOffset = roundUp(imageSize, BLOCK.toLong())
+        val vbmetaPaddedLen = roundUp(vbmeta.size.toLong(), BLOCK.toLong())
+        val tail = partitionSize - vbmetaOffset - vbmetaPaddedLen - BLOCK.toLong()
+        if (tail < 0L) {
+            throw IOException("镜像过大，装不下 vbmeta/footer(payload=$imageSize, partition=$partitionSize)")
         }
 
-        val sha512 = AvbResign.isSha512Algorithm(algId)
-        val hashAlg = if (sha512) "sha512" else "sha256"
-        val md = MessageDigest.getInstance(if (sha512) "SHA-512" else "SHA-256")
-        md.update(salt)
-        md.update(payload)
-        val digest = md.digest()
-
-        val hashDesc = encodeHashDescriptor(partitionName, imageSize, hashAlg, salt, digest)
-        val descs = ArrayList<ByteArray>()
-        descs.add(hashDesc)
-        descs.addAll(propsRaw)
-        val vbmeta = buildVbmeta(descs, key, algId, rollbackIndex, 0, 0, 0)
-
-        val vbmetaOffset = roundUp(imageSize, BLOCK.toLong())
-        val vbmetaPadded = ByteArray(roundUp(vbmeta.size.toLong(), BLOCK.toLong()).toInt())
-        System.arraycopy(vbmeta, 0, vbmetaPadded, 0, vbmeta.size)
-
-        val tail = partitionSize - vbmetaOffset - vbmetaPadded.size - BLOCK
-        if (tail < 0) throw IOException("镜像过大，装不下 vbmeta/footer(partition=" + partitionSize + ")")
-
+        // 前置容量全部校验通过后再修改文件，避免容量失败时把源文件截断破坏。
         RandomAccessFile(file, "rw").use { rf ->
-            rf.setLength(0)
-            rf.seek(0)
-            rf.write(payload)
-            if (vbmetaOffset > imageSize) rf.write(ByteArray((vbmetaOffset - imageSize).toInt()))
-            rf.write(vbmetaPadded)
-            rf.write(ByteArray(tail.toInt()))
-            rf.write(ByteArray(BLOCK - 64))
-            val footer = ByteArray(64)
-            val fb = ByteBuffer.wrap(footer).order(BE)
-            fb.put('A'.code.toByte()); fb.put('V'.code.toByte()); fb.put('B'.code.toByte()); fb.put('f'.code.toByte())
-            fb.putInt(1)
-            fb.putInt(0)
-            fb.putLong(imageSize)
-            fb.putLong(vbmetaOffset)
-            fb.putLong(vbmeta.size.toLong())
-            rf.write(footer)
+            if (rf.length() != imageSize) rf.setLength(imageSize)
+            rf.seek(imageSize)
+            writeZeros(rf, vbmetaOffset - imageSize)
+            rf.write(vbmeta)
+            writeZeros(rf, vbmetaPaddedLen - vbmeta.size.toLong())
+            writeZeros(rf, tail)
+            writeZeros(rf, (BLOCK - 64).toLong())
+            rf.write(encodeFooter(imageSize, vbmetaOffset, vbmeta.size.toLong()))
+            rf.fd.sync()
+        }
+    }
+
+    /** 只读源文件 src，将净载荷流式复制到 dst 并打上链式/非链式 AVB 尾部（不改动 src）。 */
+    fun addHashFooterToCopy(
+        src: File,
+        dst: File,
+        partitionSize: Long,
+        partitionName: String,
+        algId: Int,
+        key: PrivateKey,
+        rollbackIndex: Long,
+        salt: ByteArray,
+        propsRaw: List<ByteArray>,
+        hashAlgorithm: String? = null,
+        headerFlags: Int = 0,
+        rollbackIndexLocation: Int = 0,
+    ) {
+        if (partitionSize <= 0L || partitionSize % BLOCK != 0L) {
+            throw IOException("partition_size $partitionSize 不是 $BLOCK 的正倍数")
+        }
+        val imageSize = readFooter(src)?.originalImageSize ?: src.length()
+        if (imageSize <= 0L) throw IOException("源镜像有效载荷为空($partitionName)")
+
+        val resolvedHashAlg = hashAlgorithm?.takeIf { it.isNotBlank() }?.lowercase()
+            ?: if (AvbResign.isSha512Algorithm(algId)) "sha512" else "sha256"
+        val jca = when (resolvedHashAlg) {
+            "sha256", "sha-256" -> "SHA-256"
+            "sha512", "sha-512" -> "SHA-512"
+            else -> throw IOException("不支持的载荷哈希算法：$resolvedHashAlg")
+        }
+        val vbmetaOffset = roundUp(imageSize, BLOCK.toLong())
+        // 粗检最低空间（至少 1 个 block 的 vbmeta + 1 个 block 的 footer），写完后再精检。
+        if (vbmetaOffset + 2L * BLOCK > partitionSize) {
+            throw IOException("镜像过大，装不下 vbmeta/footer(payload=$imageSize, partition=$partitionSize)")
+        }
+        if (dst.exists() && !dst.delete()) throw IOException("无法清理旧临时文件：${dst.name}")
+
+        val md = MessageDigest.getInstance(jca)
+        if (salt.isNotEmpty()) md.update(salt)
+        RandomAccessFile(src, "r").use { input ->
+            RandomAccessFile(dst, "rw").use { output ->
+                output.setLength(0L)
+                val buffer = ByteArray(1 shl 20)
+                var left = imageSize
+                input.seek(0L)
+                while (left > 0L) {
+                    val want = minOf(buffer.size.toLong(), left).toInt()
+                    val read = input.read(buffer, 0, want)
+                    if (read <= 0) throw IOException("复制源镜像提前结束")
+                    md.update(buffer, 0, read)
+                    output.write(buffer, 0, read)
+                    left -= read
+                }
+                val digest = md.digest()
+                val hashDesc = encodeHashDescriptor(partitionName, imageSize, resolvedHashAlg, salt, digest)
+                val descs = ArrayList<ByteArray>(1 + propsRaw.size).apply {
+                    add(hashDesc)
+                    addAll(propsRaw)
+                }
+                val vbmeta = buildVbmeta(descs, key, algId, rollbackIndex, headerFlags, rollbackIndexLocation, 0)
+                val vbmetaPaddedLen = roundUp(vbmeta.size.toLong(), BLOCK.toLong())
+                val tail = partitionSize - vbmetaOffset - vbmetaPaddedLen - BLOCK.toLong()
+                if (tail < 0L) {
+                    throw IOException("镜像过大，装不下 vbmeta/footer(payload=$imageSize, partition=$partitionSize)")
+                }
+                writeZeros(output, vbmetaOffset - imageSize)
+                output.write(vbmeta)
+                writeZeros(output, vbmetaPaddedLen - vbmeta.size.toLong())
+                writeZeros(output, tail)
+                writeZeros(output, (BLOCK - 64).toLong())
+                output.write(encodeFooter(imageSize, vbmetaOffset, vbmeta.size.toLong()))
+                output.fd.sync()
+            }
+        }
+    }
+
+    /**
+     * 纯 Kotlin 父子链式验收器（对标 AOSP avb_slot_verify 链式校验语义）：
+     * 校验父 vbmeta 的 CHAIN(partitionName) 完整公钥字节 == 子镜像 VBMeta 公钥字节 == expectedPublicKey，
+     * 校验父子签名均通过、子头 flags==0 / rollbackIndexLocation==0、子 HASH(partitionName) 摘要与载荷一致。
+     */
+    fun verifyChainedPartition(
+        parentVbmeta: File,
+        childImage: File,
+        partitionName: String,
+        expectedPublicKey: ByteArray,
+        expectedPartitionSize: Long? = null,
+        expectedRollbackIndex: Long? = null,
+    ): ChainedVerifyResult {
+        val parentInfo = AvbResign.inspect(parentVbmeta)
+        check(parentInfo.avb && parentInfo.signed) { "父 vbmeta 未签名或不是有效 AVB 镜像" }
+        check(AvbResign.verify(parentVbmeta)) { "父 vbmeta 签名自检未通过" }
+        val parentPk = extractPublicKeyBytes(parentVbmeta) ?: error("父 vbmeta 缺少公钥")
+        check(MessageDigest.isEqual(parentPk, expectedPublicKey)) {
+            "父 vbmeta 公钥与预期 testkey 不一致(${AvbResign.sha1Hex(parentPk).take(16)})"
+        }
+
+        val parentDescs = descriptors(parentVbmeta)
+        val chains = parentDescs.filter { it.tag == 4 && it.partitionName == partitionName }
+        check(chains.size == 1) { "父 vbmeta 中 CHAIN($partitionName) 数量异常(${chains.size})" }
+        check(parentDescs.none { (it.tag == 1 || it.tag == 2) && it.partitionName == partitionName }) {
+            "父 vbmeta 同时存在冲突的 HASH/HASHTREE($partitionName) 描述符"
+        }
+        val chain = chains.single()
+        check(chain.rollbackIndexLocation > 0) { "父 CHAIN($partitionName) rollback_index_location 非法(${chain.rollbackIndexLocation})" }
+        check(MessageDigest.isEqual(chain.publicKey, expectedPublicKey)) {
+            "父 CHAIN($partitionName) 公钥字节与预期 testkey 不一致"
+        }
+
+        val actualLen = childImage.length()
+        if (expectedPartitionSize != null) {
+            check(actualLen == expectedPartitionSize) {
+                "$partitionName 镜像长度($actualLen B)与目标分区容量($expectedPartitionSize B)不一致"
+            }
+        }
+        check(actualLen > 0L && actualLen % BLOCK == 0L) { "$partitionName 镜像长度($actualLen B)不是 4096 对齐" }
+        val footer = readFooter(childImage) ?: error("$partitionName 缺少末尾 AVBf footer")
+
+        val childHdr = RandomAccessFile(childImage, "r").use { rf ->
+            val hdrBytes = AvbResign.read(rf, footer.vbmetaOffset, 256)
+            val h = AvbResign.Hdr.parse(hdrBytes)
+            val declaredSize = 256L + h.authSize.toLong() + h.auxSize.toLong()
+            check(declaredSize == footer.vbmetaSize) {
+                "$partitionName 子 VBMeta 长度($declaredSize)与 footer 声明(${footer.vbmetaSize})不一致"
+            }
+            h
+        }
+        check(childHdr.algo != 0) { "$partitionName 链式子镜像必须带有效签名算法，不能为 NONE" }
+        check(childHdr.flags == 0) { "$partitionName 子 VBMeta flags 必须为 0(实际 ${childHdr.flags})" }
+        check(childHdr.rollbackIndexLocation == 0) {
+            "$partitionName 子 VBMeta rollback_index_location 必须为 0(实际 ${childHdr.rollbackIndexLocation})"
+        }
+        if (expectedRollbackIndex != null) {
+            check(childHdr.rollback >= expectedRollbackIndex) {
+                "$partitionName 回滚索引(${childHdr.rollback})低于原厂基准($expectedRollbackIndex)"
+            }
+        }
+        check(AvbResign.verify(childImage)) { "$partitionName 子 VBMeta 签名自检未通过" }
+        val childPk = extractPublicKeyBytes(childImage) ?: error("$partitionName 子 VBMeta 缺少公钥")
+        check(MessageDigest.isEqual(childPk, chain.publicKey)) {
+            "$partitionName 子 VBMeta 公钥字节与父 CHAIN($partitionName) 不一致"
+        }
+
+        val childDescs = descriptors(childImage)
+        val hashes = childDescs.filter { it.tag == 2 && it.partitionName == partitionName }
+        check(hashes.size == 1) { "$partitionName 子镜像 HASH($partitionName) 数量异常(${hashes.size})" }
+        val hashDesc = hashes.single()
+        check(hashDesc.imageSize == footer.originalImageSize) {
+            "$partitionName HASH.image_size(${hashDesc.imageSize})与 footer.original_image_size(${footer.originalImageSize})不一致"
+        }
+        val actualDigest = streamDigest(childImage, hashDesc.imageSize, hashDesc.hashAlgorithm, hashDesc.salt)
+        check(MessageDigest.isEqual(actualDigest, hashDesc.digest)) {
+            "$partitionName 载荷摘要与子 VBMeta HASH 描述符不一致"
+        }
+
+        return ChainedVerifyResult(
+            partitionName = partitionName,
+            imageSize = hashDesc.imageSize,
+            partitionSize = actualLen,
+            rollbackIndex = childHdr.rollback,
+            parentRollbackLocation = chain.rollbackIndexLocation,
+            algorithm = AvbResign.algName(childHdr.algo),
+            hashAlgorithm = hashDesc.hashAlgorithm.ifBlank { "sha256" },
+            publicKeySha1 = AvbResign.sha1Hex(childPk),
+        )
+    }
+
+    private fun encodeFooter(imageSize: Long, vbmetaOffset: Long, vbmetaSize: Long): ByteArray {
+        val footer = ByteArray(64)
+        val fb = ByteBuffer.wrap(footer).order(BE)
+        fb.put('A'.code.toByte()); fb.put('V'.code.toByte()); fb.put('B'.code.toByte()); fb.put('f'.code.toByte())
+        fb.putInt(1)
+        fb.putInt(0)
+        fb.putLong(imageSize)
+        fb.putLong(vbmetaOffset)
+        fb.putLong(vbmetaSize)
+        return footer
+    }
+
+    private fun writeZeros(rf: RandomAccessFile, count: Long) {
+        if (count <= 0L) return
+        val chunk = ByteArray(minOf(count, 1L shl 20).toInt())
+        var left = count
+        while (left > 0L) {
+            val n = minOf(chunk.size.toLong(), left).toInt()
+            rf.write(chunk, 0, n)
+            left -= n
         }
     }
 

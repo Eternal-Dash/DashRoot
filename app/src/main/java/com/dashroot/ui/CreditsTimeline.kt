@@ -17,6 +17,7 @@ internal object CreditsTimeline {
     fun edge(project: CreditProject): IntRange = when (project) {
         CreditProject.PARTFLASHER -> 260..600
         CreditProject.AVBTOOL -> 350..690
+        CreditProject.KPATCH_NEXT -> 420..760
         CreditProject.KERNELSU -> 440..780
         CreditProject.GHOSTLOCK -> 530..870
         CreditProject.ANDROID_BOOTIMG -> 700..1010

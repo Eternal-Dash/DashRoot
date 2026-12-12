@@ -37,6 +37,10 @@ internal object FinalProductCheck {
 
     /** 文件名 → 分区节点后缀规则（节点名 = 分区名 + 槽后缀）。 */
     val FILES = listOf("init_boot.img", "vbmeta.img")
+    /** 开启 KPM 时的三分区写入顺序：先独立链式 boot，再紧邻成对写入 init_boot 与 vbmeta。 */
+    val FILES_WITH_KPM = listOf("boot.img", "init_boot.img", "vbmeta.img")
+
+    fun filesFor(kpmEnabled: Boolean): List<String> = if (kpmEnabled) FILES_WITH_KPM else FILES
 
     fun node(fileName: String, suffix: String): String =
         "/dev/block/by-name/" + fileName.removeSuffix(".img") + suffix
@@ -102,6 +106,7 @@ internal object FinalWriteWorker {
         expectedFinalTaskId: String = "",
         expectedRoute: BuildRoute? = null,
         manager: String = ManagerCatalog.default.legacyKey,
+        kpmEnabled: Boolean = false,
     ) {
         if (mutable.value.taskId == taskId) return
         check(!mutable.value.running) { "上一轮写入仍在进行" }
@@ -110,7 +115,7 @@ internal object FinalWriteWorker {
         mutable.value = FinalWriteRun(taskId, running = true, message = "正在核对 FinalProduct", progress = 0f)
         job = scope.launch {
             try {
-                run(app, taskId, expectedFinalTaskId, expectedRoute, selectedManager)
+                run(app, taskId, expectedFinalTaskId, expectedRoute, selectedManager, kpmEnabled)
             } catch (cancelled: CancellationException) {
                 mutable.value = FinalWriteRun(taskId, message = "写入已停止。")
                 JournalQueue.enqueue(app) { it.append("用户停止了管理器镜像写入。", "WRITE2_STOP") }
@@ -141,6 +146,7 @@ internal object FinalWriteWorker {
         expectedFinalTaskId: String,
         expectedRoute: BuildRoute?,
         selectedManager: String,
+        kpmEnabled: Boolean,
     ) = withContext(Dispatchers.IO) {
         val workspace = WorkspacePaths.prepare(app)
         val source = File(workspace, SRC_DIR)
@@ -154,10 +160,13 @@ internal object FinalWriteWorker {
             }
         }
 
-        val extra = source.listFiles()?.map { it.name }?.filter { it !in FinalProductCheck.FILES && !it.startsWith(".") }
+        val targetFiles = FinalProductCheck.filesFor(kpmEnabled)
+        // 跳过 KPM 模式下若目录偶然残留旧 boot.img，不将其视作陌生文件阻塞旧路径，且绝不纳入写入计划。
+        val allowedNames = if (kpmEnabled) targetFiles else (targetFiles + "boot.img")
+        val extra = source.listFiles()?.map { it.name }?.filter { it !in allowedNames && !it.startsWith(".") }
             ?: emptyList()
         check(extra.isEmpty()) { "FinalProduct 里有不属于本阶段的文件：" + extra.joinToString("、") + "，整组不写。" }
-        val files = FinalProductCheck.FILES.map { name ->
+        val files = targetFiles.map { name ->
             val file = File(source, name)
             check(file.isFile && file.length() > 0) { "FinalProduct 缺少 " + name }
             file
@@ -165,7 +174,8 @@ internal object FinalWriteWorker {
         log(app, "目标槽：" + slot.label + "(" + suffix + ")，本轮要写：" + files.joinToString("、") { it.name })
 
         val key = app.assets.open("testkey_rsa4096.pk8").use { AvbResign.loadKey(it) }
-        val expectedKey = AvbResign.sha1Hex(AvbResign.pubBlob(key))
+        val keyBlob = AvbResign.pubBlob(key)
+        val expectedKey = AvbResign.sha1Hex(keyBlob)
         val vbmeta = files.first { it.name == "vbmeta.img" }
         val initBoot = files.first { it.name == "init_boot.img" }
         val described = FinalProductCheck.verifyPair(vbmeta, initBoot, expectedKey)
@@ -176,10 +186,10 @@ internal object FinalWriteWorker {
             val node = FinalProductCheck.node(file.name, suffix)
             val capacity = SuShell.run("blockdev --getsize64 " + node).trim().toLongOrNull()
                 ?: error(file.name + " 对应的分区不可读(" + node + ")")
-            if (file.name == "init_boot.img") {
-                // init_boot 带 AVBf footer（必须严格落在物理分区最后 64 字节），要求与分区等长。
+            if (file.name == "init_boot.img" || file.name == "boot.img") {
+                // boot / init_boot 带 AVBf footer（必须严格落在物理分区最后 64 字节），要求与分区等长。
                 check(file.length() == capacity) {
-                    "init_boot.img 长度(${file.length()} B)与分区容量($capacity B)不一致，AVB 尾部位置将错位，已停止。"
+                    "${file.name} 长度(${file.length()} B)与分区容量($capacity B)不一致，AVB 尾部位置将错位，已停止。"
                 }
             } else {
                 check(file.length() <= capacity) {
@@ -188,7 +198,18 @@ internal object FinalWriteWorker {
             }
             Entry(file, node, file.length(), capacity, sha256Of(file))
         }
-        verifyFinalManifest(workspace, plan, expectedFinalTaskId, expectedRoute, selectedManager)
+        if (kpmEnabled) {
+            val bootEntry = plan.first { it.file.name == "boot.img" }
+            val chainRes = AvbTool.verifyChainedPartition(
+                parentVbmeta = vbmeta,
+                childImage = bootEntry.file,
+                partitionName = "boot",
+                expectedPublicKey = keyBlob,
+                expectedPartitionSize = bootEntry.capacity,
+            )
+            log(app, "KPM 链式写前验收通过：boot(${chainRes.imageSize} B，${chainRes.algorithm}，rollback=${chainRes.rollbackIndex}) 与 vbmeta CHAIN(boot) 完全匹配")
+        }
+        verifyFinalManifest(workspace, plan, expectedFinalTaskId, expectedRoute, selectedManager, kpmEnabled)
         mutable.value = mutable.value.copy(message = "整组核对通过，开始整组备份", progress = 0.05f)
 
         val backupDir = File(workspace, "Backup/" + slot.label)
@@ -272,8 +293,9 @@ internal object FinalWriteWorker {
             manager = selectedManager,
         )
         if (committed) inProgressFile.delete() else log(app, "警告：阶段完成标记持久化失败，保留写入中标记供恢复核对")
+        val partNames = plan.joinToString("、") { it.file.name.removeSuffix(".img") }
         val message = "已把 FinalProduct 的 " + plan.size + " 个镜像写入 " + slot.label +
-            " 槽(init_boot、vbmeta)；每个分区都先备份再读回校验，重启后生效。"
+            " 槽($partNames)；每个分区都先备份再读回校验，重启后生效。"
         mutable.value = FinalWriteRun(id, succeeded = true, message = message, progress = 1f)
         JournalQueue.enqueue(app) { it.append(message, "WRITE2_OK") }
     }
@@ -284,6 +306,7 @@ internal object FinalWriteWorker {
         expectedFinalTaskId: String,
         expectedRoute: BuildRoute?,
         expectedManager: String = "",
+        expectedKpmEnabled: Boolean = false,
     ) {
         val reportFile = File(File(workspace, "报告"), "final-product.json")
         check(reportFile.isFile) { "缺少最终产物报告(final-product.json)，请重新执行非链式重签。" }
@@ -293,6 +316,10 @@ internal object FinalWriteWorker {
             check(json.optString("task_id") == expectedFinalTaskId) {
                 "FinalProduct 不是本轮非链式重签的产物，请重新执行上一步。"
             }
+        }
+        val recordedKpm = json.optBoolean("kpm_enabled", false)
+        check(recordedKpm == expectedKpmEnabled) {
+            "final-product.json 的 KPM 模式(${if (recordedKpm) "已开启" else "未开启"})与当前流程不一致，请重新执行处理管理器镜像。"
         }
         val expectedSpec = expectedManager.takeIf { it.isNotBlank() }?.let(ManagerCatalog::findById)
         val recordedManagerId = json.optString("manager_id")
@@ -308,13 +335,19 @@ internal object FinalWriteWorker {
             }
         }
         val outputs = json.optJSONArray("outputs") ?: error("final-product.json 缺少 outputs 清单")
-        val digestMap = buildMap {
-            for (i in 0 until outputs.length()) {
-                val obj = outputs.optJSONObject(i) ?: continue
-                val file = obj.optString("file")
-                val sha = obj.optString("sha256")
-                if (file.isNotBlank() && sha.length == 64) put(file, sha)
+        val digestMap = LinkedHashMap<String, String>()
+        for (i in 0 until outputs.length()) {
+            val obj = outputs.optJSONObject(i) ?: continue
+            val file = obj.optString("file")
+            val sha = obj.optString("sha256")
+            if (file.isNotBlank() && sha.length == 64) {
+                check(!digestMap.containsKey(file)) { "final-product.json 存在重复的产物条目($file)，请重新执行上一步。" }
+                digestMap[file] = sha
             }
+        }
+        val expectedKeys = plan.map { "$SRC_DIR/${it.file.name}" }.toSet()
+        check(digestMap.keys == expectedKeys) {
+            "final-product.json 产物集合(${digestMap.keys.joinToString()})与本轮写入计划(${expectedKeys.joinToString()})不一致，已停止。"
         }
         for (entry in plan) {
             val key = "$SRC_DIR/${entry.file.name}"

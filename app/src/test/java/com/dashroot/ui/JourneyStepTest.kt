@@ -72,17 +72,68 @@ class JourneyStepTest {
     @Test fun singleStageSharesExportPrefixAndRequiresRootAndGrantOnRecovery() {
         val standard = journeySteps(Flow.RUN1, singleStage = false)
         val fastTrack = journeySteps(Flow.RUN1, singleStage = true)
+        val fastTrackKpm = journeySteps(Flow.RUN1, singleStage = true, kpmEnabled = true)
         // 索引 0..3（设备检查→临时Root→授权→提取）必须完全一致，保证提取完成切换路径时索引零跳变。
         assertEquals(standard.take(4), fastTrack.take(4))
+        // 准备页（PREPARE1）在单阶段直通设备上即直接呈现完整的单阶段（含 KPM）步骤，不再中途改流程。
+        assertEquals(fastTrack, journeySteps(Flow.PREPARE1, singleStage = true))
+        assertEquals(fastTrackKpm, journeySteps(Flow.PREPARE1, singleStage = true, kpmEnabled = true))
+        assertEquals(standard, journeySteps(Flow.PREPARE1, singleStage = false))
         assertEquals(
-            listOf(JourneyStep.PREPARE_IMAGE, JourneyStep.PROCESS_IMAGE, JourneyStep.WRITE_FINAL),
+            listOf(JourneyStep.PREPARE_IMAGE, JourneyStep.KPM_PREPARE, JourneyStep.PROCESS_IMAGE, JourneyStep.WRITE_FINAL),
             fastTrack.drop(4),
         )
-        assertEquals(6, restoreStepIndex(Flow.RUN1, "WRITE_FINAL", 6, singleStage = true))
-        for (step in fastTrack.drop(4)) {
-            assertEquals(JourneyStep.PREPARATION, requiredEarlierStep(Flow.RUN1, step, false, true, singleStage = true))
-            assertEquals(JourneyStep.APP_GRANT, requiredEarlierStep(Flow.RUN1, step, true, false, singleStage = true))
-            assertNull(requiredEarlierStep(Flow.RUN1, step, true, true, singleStage = true))
+        assertEquals(
+            listOf(
+                JourneyStep.PREPARE_IMAGE,
+                JourneyStep.KPM_PREPARE,
+                JourneyStep.KPM_RESIGN,
+                JourneyStep.KPM_MODULE,
+                JourneyStep.PROCESS_IMAGE,
+                JourneyStep.WRITE_FINAL,
+            ),
+            fastTrackKpm.drop(4),
+        )
+        assertEquals(7, restoreStepIndex(Flow.RUN1, "WRITE_FINAL", 7, singleStage = true))
+        assertEquals(9, restoreStepIndex(Flow.RUN1, "WRITE_FINAL", 9, singleStage = true, kpmEnabled = true))
+        for (step in fastTrackKpm.drop(4)) {
+            assertEquals(JourneyStep.PREPARATION, requiredEarlierStep(Flow.RUN1, step, false, true, singleStage = true, kpmEnabled = true))
+            assertEquals(JourneyStep.APP_GRANT, requiredEarlierStep(Flow.RUN1, step, true, false, singleStage = true, kpmEnabled = true))
+            assertNull(requiredEarlierStep(Flow.RUN1, step, true, true, singleStage = true, kpmEnabled = true))
         }
+    }
+
+    @Test fun kpmStepsInsertAfterKpmPrepareInStageTwoAndKeepLegacyRestore() {
+        val baseStage2 = journeySteps(Flow.RUN2, singleStage = false, kpmEnabled = false)
+        val kpmStage2 = journeySteps(Flow.RUN2, singleStage = false, kpmEnabled = true)
+        assertEquals(
+            listOf(
+                JourneyStep.PREPARATION,
+                JourneyStep.PREPARE_IMAGE,
+                JourneyStep.KPM_PREPARE,
+                JourneyStep.PROCESS_IMAGE,
+                JourneyStep.WRITE_FINAL,
+            ),
+            baseStage2,
+        )
+        assertEquals(
+            listOf(
+                JourneyStep.PREPARATION,
+                JourneyStep.PREPARE_IMAGE,
+                JourneyStep.KPM_PREPARE,
+                JourneyStep.KPM_RESIGN,
+                JourneyStep.KPM_MODULE,
+                JourneyStep.PROCESS_IMAGE,
+                JourneyStep.WRITE_FINAL,
+            ),
+            kpmStage2,
+        )
+        assertEquals(3, restoreStepIndex(Flow.RUN2, "KPM_RESIGN", 0, kpmEnabled = true))
+        assertEquals(4, restoreStepIndex(Flow.RUN2, "KPM_MODULE", 0, kpmEnabled = true))
+        assertEquals(2, restoreStepIndex(Flow.RUN2, "KPM_RESIGN", 0, kpmEnabled = false))
+        assertEquals(2, restoreStepIndex(Flow.RUN2, "KPM_MODULE", 0, kpmEnabled = false))
+        assertEquals(0, restoreStepIndex(Flow.RUN2, "OBSOLETE", 2, kpmEnabled = false))
+        assertEquals(JourneyStep.PREPARATION, requiredEarlierStep(Flow.RUN2, JourneyStep.KPM_MODULE, false, true, kpmEnabled = true))
+        assertNull(requiredEarlierStep(Flow.RUN2, JourneyStep.KPM_MODULE, true, false, kpmEnabled = true))
     }
 }

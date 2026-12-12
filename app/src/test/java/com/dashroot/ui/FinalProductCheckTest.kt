@@ -84,8 +84,11 @@ class FinalProductCheckTest {
 
     @Test
     fun nodesFollowTheRunningSlot() {
+        assertEquals("/dev/block/by-name/boot_a", FinalProductCheck.node("boot.img", "_a"))
         assertEquals("/dev/block/by-name/init_boot_a", FinalProductCheck.node("init_boot.img", "_a"))
         assertEquals("/dev/block/by-name/vbmeta_b", FinalProductCheck.node("vbmeta.img", "_b"))
         assertEquals(listOf("init_boot.img", "vbmeta.img"), FinalProductCheck.FILES)
+        assertEquals(listOf("init_boot.img", "vbmeta.img"), FinalProductCheck.filesFor(kpmEnabled = false))
+        assertEquals(listOf("boot.img", "init_boot.img", "vbmeta.img"), FinalProductCheck.filesFor(kpmEnabled = true))
     }
 }

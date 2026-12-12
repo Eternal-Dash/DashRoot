@@ -2,9 +2,9 @@
 
 # DashRoot
 
-**面向联想拯救者 Y700 四代 (`TB322FC`) 未解锁 Bootloader 场景的可验证 Root 编排工具(支持 KernelSU 与 SukiSU Nova)**
+**面向联想拯救者 Y700 四代 (`TB322FC`) 未解锁 Bootloader 场景的可验证 Root 编排工具(支持 KernelSU / SukiSU Nova 与可选 KPM)**
 
-[![Version](https://img.shields.io/badge/Version-v1.2.0-181918?style=flat-square)](dist/%E4%BA%A4%E4%BB%98%E8%AF%B4%E6%98%8E.md)
+[![Version](https://img.shields.io/badge/Version-v1.3.0-181918?style=flat-square)](dist/%E4%BA%A4%E4%BB%98%E8%AF%B4%E6%98%8E.md)
 [![Package](https://img.shields.io/badge/Package-com.eternal.root-2B2D2B?style=flat-square)](#安装与构建)
 [![Device](https://img.shields.io/badge/Device-TB322FC%20(Y700%20Gen%204)-181918?style=flat-square)](#适配范围与前置条件)
 [![ZUXOS](https://img.shields.io/badge/ZUXOS-A15%201.1.10.043~1.1.11.263%20%7C%20A16%201.5.10.004~1.5.10.358-2B2D2B?style=flat-square)](#适配范围与前置条件)
@@ -25,7 +25,8 @@
 - **免解锁 Bootloader · 保留本机数据**：全程保持 Bootloader 锁定状态，无需清除用户数据，无解锁黄字警告。
 - **零外部设备 · 本机闭环编排**：无需电脑、无需数据线与 9008 工具，装上 APK 即可在平板端完成原厂备份、AVB 重签、管理器修补与分区固化。
 - **透明可控 · 四重安全护栏**：所有写入均强制执行「写前整份备份 → 槽位与指纹锁定 → `dd fsync` → 写后字节数与 SHA-256 读回比对」，异常即时中止。
-- **双管理器全内置 · 高版本兼容**：纯 Kotlin 复刻设备端 AVB 2.0 换钥重签与非链式重拼；同时内置官方 **KernelSU `v3.3.1`** 与 **SukiSU Nova `v3.0.0`** 正式版 APK，并支持沿用设备端已安装的更高版本管理器(自动定位配套组件并给出温和兼容性提示)。
+- **双管理器全内置 · 高版本兼容**：纯 Kotlin 复刻设备端 AVB 2.0 换钥重签、非链式重拼与流式链式重签；同时内置官方 **KernelSU `v3.3.1`** 与 **SukiSU Nova `v3.0.0`** 正式版 APK，并支持沿用设备端已安装的更高版本管理器(自动定位配套组件并给出温和兼容性提示)。
+- **可选 KPM (`KPatch-Next` for LKM) 适配**：支持在修补管理器镜像后按需开启 KPM，原样内置 `KPatch-Next v0.13.5-2` 工具链与 `KPatch-Next-Module v0.0.1` 模块，本机完成原厂 `boot.img` 修补、纯 Kotlin 1 MiB 流式 AVB 链式重签(`CHAIN(boot)` 全字节公钥验收)与模块安装，跳过时零触碰 `boot` 分区。
 
 ---
 
@@ -38,7 +39,7 @@
 | --- | --- |
 | **目标机型** | 联想拯救者 Y700 四代 (`TB322FC`) |
 | **系统版本** | Android 15 全系正式版(`ZUXOS 1.1.10.043 ~ 1.1.11.263`)<br />Android 16 全系正式版(`ZUXOS 1.5.10.004 ~ 1.5.10.358`) |
-| **执行路径分流** | Android 15(`ZUXOS 1.1.10.043 ~ 1.1.11.263`)与早期 Android 16(`ZUXOS 1.5.10.004 ~ 1.5.10.182`)通过原厂 AOSP 信任链校验后走**单阶段直通**(1 次重启，不改动 ABL)；未通过校验及 `1.5.10.183 ~ 1.5.10.358` 走**标准两阶段**(2 次重启) |
+| **执行路径分流** | Android 15(`ZUXOS 1.1.10.043 ~ 1.1.11.263`)与早期 Android 16(`ZUXOS 1.5.10.004 ~ 1.5.10.182`)点击「开始构建」即按版本锁定**单阶段直通**(1 次重启，不改动 ABL，提取时复核原厂 AOSP 信任链兜底)；`1.5.10.183 ~ 1.5.10.358` 及未通过信任链校验的设备走**标准两阶段**(2 次重启)。两条路径均原生支持可选 KPM |
 | **Bootloader 状态** | 未解锁 (Locked Bootloader) |
 | **系统完整性** | 原厂分区完整、未自行改动，且设备当前未 Root |
 | **内置配套管理器** | KernelSU `v3.3.1` (`me.weishu.kernelsu`, `versionCode 32680`) · SukiSU Nova `v3.0.0` (`com.sukisu.nova`, `versionCode 35000`)；应用核验已安装管理器的版本与签名，支持按提示沿用更高版本 |
@@ -88,7 +89,7 @@ DashRoot 根据系统版本与原厂信任链校验结果自动选择**单阶段
   <img alt="步骤 04：第二阶段重启自动衔接与 KernelSU 常驻生效" src="docs/assets/04-step-stage2-persist.png" width="100%" />
 </p>
 
-首次重启后重新打开 DashRoot，应用自动校验开机计数增长与当前运行槽未发生切槽回退，无缝衔接进入第二阶段：重新建立临时会话(不再重复弹窗索要授权)→ 调用所选管理器配套 `ksud` 按本机 KMI 修补 `init_boot` → 非链式重拼 `vbmeta` 并做哈希成对自检 → 写入双分区并执行二次重启，所选管理器(KernelSU 或 SukiSU Nova)的 Root 权限即常驻生效。
+首次重启后重新打开 DashRoot，应用自动校验开机计数增长与当前运行槽未发生切槽回退，无缝衔接进入第二阶段：重新建立临时会话(不再重复弹窗索要授权)→ 调用所选管理器配套 `ksud` 按本机 KMI 修补 `init_boot` → 可选配置 **KPM (`KPatch-Next`)** 支持(开启时修补 `boot.img`、链式重签并通过所选管理器安装内置模块；跳过时零触碰 `boot`)→ 非链式重拼 `vbmeta` 并做哈希成对与链式自检 → 写入最终镜像并执行最终重启，所选管理器与 KPM 能力即常驻生效。
 
 <details>
 <summary>展开查看两阶段完整步骤与产物映射表</summary>
@@ -99,9 +100,11 @@ DashRoot 根据系统版本与原厂信任链校验结果自动选择**单阶段
 | 阶段 1 | 提取当前槽分区镜像 | 当前运行槽 6 分区 | `TempFiles/FactoryImage/` + `报告/factory-backup.json` |
 | 阶段 1 | 重签镜像 | `TempFiles/FactoryImage/` + 内置通用 ABL | `TempFiles/ReSignedImage/` |
 | 阶段 1 | 写入第一阶段镜像 → 重启 | `TempFiles/ReSignedImage/` | 写前备份至 `TempFiles/Backup/<槽>/`，写后双验 |
-| 阶段 2 | 临时会话(静默验权) → 准备管理器镜像 | `FactoryImage/init_boot.img` + `libksud.so` | `TempFiles/PatchedImage/init_boot.img` |
-| 阶段 2 | 处理管理器镜像(非链式重签) | `PatchedImage/init_boot.img` + `ReSignedImage/vbmeta.img` | `TempFiles/FinalProduct/`(`init_boot.img` + `vbmeta.img`) |
-| 阶段 2 | 写入管理器镜像 → 最终重启 | `TempFiles/FinalProduct/` | 写前备份 + 写后读回 SHA-256 校验 |
+| 阶段 2 | 临时会话(静默验权) → 准备管理器镜像 | `FactoryImage/init_boot.img` + 对应 `ksud` | `TempFiles/PatchedImage/init_boot.img` |
+| 阶段 2 | 配置 KPM 支持(可选) | `FactoryImage/boot.img` + `KPatch-Next 0.13.5-2` | 跳过直达下一步；开启则输出 `TempFiles/PatchedImage/boot.img` |
+| 阶段 2 | 链式重签启动镜像 → 安装 KPatch-Next 模块(仅开启 KPM 时插入) | `PatchedImage/boot.img` + `KPatch-Next-Module.zip` | `TempFiles/FinalProduct/boot.img` + 管理器待生效模块队列 |
+| 阶段 2 | 处理管理器镜像(非链式重签) | `PatchedImage/init_boot.img` + `vbmeta.img` | `TempFiles/FinalProduct/`(`init_boot.img` + `vbmeta.img`，开启 KPM 时同步复核 `boot.img`) |
+| 阶段 2 | 写入最终镜像 → 最终重启 | `TempFiles/FinalProduct/` | 写前备份 + 写后读回 SHA-256 校验(开启 KPM 时按 `boot → init_boot → vbmeta` 整组写入) |
 
 </details>
 
@@ -141,11 +144,11 @@ DashRoot 根据系统版本与原厂信任链校验结果自动选择**单阶段
 
 | 项目 | 参数 |
 | --- | --- |
-| **版本** | `v1.2.0` (`versionCode 106`) |
+| **版本** | `v1.3.0` (`versionCode 107`) |
 | **包名** | `com.eternal.root` |
-| **文件名** | `DashRoot-1.2.0-release.apk` |
-| **文件体积** | `30,660,747 B` (`29.24 MiB`) |
-| **APK SHA-256** | `32b8a388695b7a61b0f004a76ba5fa82b2f3a3e73963754c83e4d3cbc9a77d90` |
+| **文件名** | `DashRoot-1.3.0-release.apk` |
+| **文件体积** | `32,480,373 B` (`30.98 MiB`) |
+| **APK SHA-256** | `0fcb7657e27f5cb80f461a364dbe6f01ff7f422d2a50851771186c5eb4b3c8c3` |
 | **签名证书 SHA-256** | `a442bbc1f231b5cf538deaca9a99ace9d5dfa3ec8d4d7e2567658b35dc81be31` |
 | **系统要求** | Android 8.0+ (`minSdk 26`), `targetSdk 35`, `compileSdk 36` |
 
@@ -156,7 +159,7 @@ DashRoot 根据系统版本与原厂信任链校验结果自动选择**单阶段
 环境要求：**JDK 17+**、**Android SDK Platform 36**。
 
 ```bash
-# 运行全部单元测试(33 个测试套件 / 176 项用例)
+# 运行全部单元测试(34 个测试套件 / 183 项用例)
 ./gradlew :app:testDebugUnitTest
 
 # 构建 Debug APK
@@ -182,6 +185,7 @@ DashRoot 站在诸多优秀开源项目与社区研究者的肩膀上，在此�
 | --- | --- | --- | --- |
 | **[KernelSU](https://github.com/tiann/KernelSU)** | weishu (`tiann`，田维术) | `GPL-3.0` | 直接原样分发官方 `v3.3.1` `libksud.so` 与配套管理器 APK(未改一字节)，用于临时会话 `late-load` 与 `init_boot` 修补。 |
 | **[SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** | SukiSU Nova 开源社区 | `GPL-3.0` | 直接原样内置官方 `v3.0.0` 正式版管理器 APK(未改一字节)，并按设备端已安装实例精准调用其配套 `ksud` 完成临时会话与 `init_boot` 修补。 |
+| **[KPatch-Next](https://github.com/KernelSU-Next/KPatch-Next)** | KernelSU-Next / bmax121 | `GPL-3.0` | 原样内置官方 `v0.13.5-2` (`libkptools.so` + `kpimg`) 与 `KPatch-Next-Module v0.0.1`，用于可选 KPM 流程的内核补丁注入与 LKM 模块加载。 |
 | **[GhostLock](https://github.com/YuKongA/ghostlock-app)** | YuKongA | `Apache-2.0` | 直接原样使用上游发布件(`libghostlock.so` / `libextract.so`)及二进制内核 profile 体系；DashRoot 在外层补充门禁校验与流程编排。 |
 | **[PartFlasher](https://github.com/hoshino114/partflasher)** | hoshino114 | `MIT` | 参考设备端分区扫描、4 MiB 分块 `dd` 写入、`fsync` 与写后读回 SHA-256 校验规范，由 DashRoot 使用纯 Kotlin 独立重写，未引入原代码。 |
 | **[AOSP avbtool](https://android.googlesource.com/platform/external/avb/)** | The Android Open Source Project (Google) | `MIT` | 仅离线只读参考 AVB 2.0 镜像与签名链规范，设备端由纯 Kotlin 独立复刻 `AvbTool` / `AvbResign`，未分发原工具。 |
@@ -228,6 +232,6 @@ DashRoot 站在诸多优秀开源项目与社区研究者的肩膀上，在此�
 
 <br />
 
-<sub>✦ DashRoot v1.2.0 · GNU GPL-3.0 ✦</sub>
+<sub>✦ DashRoot v1.3.0 · GNU GPL-3.0 ✦</sub>
 
 </div>

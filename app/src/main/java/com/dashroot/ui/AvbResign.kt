@@ -61,6 +61,7 @@ internal object AvbResign {
         val pkOff: Int, val pkSize: Int, val descOff: Int, val descSize: Int,
         val rollback: Long,
         val flags: Int,
+        val rollbackIndexLocation: Int = 0,
     ) {
         companion object {
             fun parse(b: ByteArray): Hdr {
@@ -83,9 +84,9 @@ internal object AvbResign {
                 val descSize = bb.long.toInt()
                 val rollback = bb.long
                 val flags = bb.int
-                bb.int
+                val rollbackLoc = bb.int
                 return Hdr(authSize, auxSize, algo, hashOff, hashSize, sigOff, sigSize,
-                    pkOff, pkSize, descOff, descSize, rollback, flags)
+                    pkOff, pkSize, descOff, descSize, rollback, flags, rollbackLoc)
             }
         }
     }

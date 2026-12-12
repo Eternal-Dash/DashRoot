@@ -1,7 +1,9 @@
 package com.dashroot.ui
 
 import android.animation.ValueAnimator
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -13,10 +15,15 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -50,6 +57,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -74,13 +82,32 @@ import androidx.compose.ui.unit.sp
 
 private data class PreviewStep(val title: String, val summary: String, val details: String)
 
-private fun JourneyStep.description(singleStage: Boolean = false, managerName: String = "KernelSU"): PreviewStep = when (this) {
+private fun JourneyStep.description(
+    singleStage: Boolean = false,
+    managerName: String = "KernelSU",
+    kpmEnabled: Boolean = false,
+): PreviewStep = when (this) {
     JourneyStep.DEVICE -> PreviewStep(title, "核对本机和运行槽", "检查设备信息并准备工作目录。")
     JourneyStep.PREPARATION -> PreviewStep(title, "等待本阶段的 Root 环境就绪", "已有环境可在 $managerName 中确认。")
     JourneyStep.APP_GRANT -> PreviewStep(title, "向本应用授予权限", "通过 $managerName 核实 DashRoot 的实际授权。")
     JourneyStep.EXPORT -> PreviewStep(title, "准备后续步骤的输入", "从当前运行槽提取六个分区镜像并校验，作为后续重签与修补的输入。")
     JourneyStep.RESIGN_IMAGE -> PreviewStep(title, "把镜像换成 testkey 签名", "只读 FactoryImage：vbmeta、vbmeta_system、boot、recovery 换钥重签，init_boot 原样交接；ABL 将替换为内置改件。产物写入 ReSignedImage。")
     JourneyStep.PREPARE_IMAGE -> PreviewStep(title, "给 init_boot 打 $managerName 补丁", "只读 FactoryImage/init_boot.img，使用 $managerName 配套工具按本机 KMI 修补，产物改名回 init_boot.img 写入 PatchedImage。")
+    JourneyStep.KPM_PREPARE -> PreviewStep(
+        title,
+        "可选启用 KPatch-Next 内核补丁",
+        "可选择跳过以保持原有精简流程；若开启，将只读 FactoryImage/boot.img 按 KPatch-Next 0.13.5-2 流程修补内核并输出至 PatchedImage/boot.img。",
+    )
+    JourneyStep.KPM_RESIGN -> PreviewStep(
+        title,
+        "链式重签修补后的 boot.img",
+        "参照原厂 boot.img 的 AVB 参数，使用 testkey 流式重打 hash footer 并校验父 vbmeta 的 CHAIN(boot) 公钥链，产物写入 FinalProduct/boot.img。",
+    )
+    JourneyStep.KPM_MODULE -> PreviewStep(
+        title,
+        "安装内置 KPatch-Next 模块",
+        "通过 $managerName 对应的 ksud 将内置 KPatch-Next 模块写入待生效队列，重启后即可在 LKM 环境下加载 KPM。",
+    )
     JourneyStep.PROCESS_IMAGE -> PreviewStep(
         title,
         "非链式重签管理器镜像",
@@ -91,7 +118,15 @@ private fun JourneyStep.description(singleStage: Boolean = false, managerName: S
         },
     )
     JourneyStep.WRITE_FIRST -> PreviewStep(title, "写回第一阶段镜像", "把 ReSignedImage 里的镜像整组写入当前运行槽的对应分区：写前先备份到 TempFiles/Backup，写完逐个读回校验。")
-    JourneyStep.WRITE_FINAL -> PreviewStep(title, "写入管理器镜像", "把 FinalProduct 的 init_boot.img 与 vbmeta.img 写进当前运行槽：写前先备份，写完逐个读回校验，重启后生效。")
+    JourneyStep.WRITE_FINAL -> PreviewStep(
+        title,
+        if (kpmEnabled) "写入 boot、init_boot 与 vbmeta" else "写入管理器镜像",
+        if (kpmEnabled) {
+            "把 FinalProduct 的 boot.img、init_boot.img 与 vbmeta.img 整组写进当前运行槽：写前先备份，写完逐个读回校验，重启后生效。"
+        } else {
+            "把 FinalProduct 的 init_boot.img 与 vbmeta.img 写进当前运行槽：写前先备份，写完逐个读回校验，重启后生效。"
+        },
+    )
 }
 
 /**
@@ -109,6 +144,7 @@ private data class MacroStageSnapshot(
     val stage: Int?,
     val singleStage: Boolean,
     val manager: String,
+    val kpmDecision: KpmDecision,
     val steps: List<PreviewStep>,
     val order: List<JourneyStep>,
     val stepIndex: Int,
@@ -124,6 +160,7 @@ private data class MacroStageSnapshot(
 private data class StepCardSnapshot(
     val stage: Int,
     val singleStage: Boolean,
+    val kpmDecision: KpmDecision,
     val stepIndex: Int,
     val totalSteps: Int,
     val step: JourneyStep,
@@ -156,8 +193,11 @@ internal fun BuildJourney(
     finalRootState: String = "未验证",
     rootProgress: Float = 0f,
     singleStage: Boolean = false,
+    kpmDecision: KpmDecision = KpmDecision.UNDECIDED,
+    onKpmDecision: (KpmDecision) -> Unit = {},
 ) {
-    val order = journeySteps(flow, singleStage)
+    val kpmEnabled = kpmDecision == KpmDecision.ENABLED
+    val order = journeySteps(flow, singleStage, kpmEnabled)
     val step = progress.coerceIn(order.indices)
     val current = order[step]
     val stage = when (flow) {
@@ -165,12 +205,14 @@ internal fun BuildJourney(
         Flow.PREPARE2, Flow.RUN2, Flow.DONE2, Flow.RESTART2 -> 2
         else -> null
     }
-    val steps = remember(order, singleStage, manager) { order.map { it.description(singleStage, manager) } }
+    val steps = remember(order, singleStage, manager, kpmEnabled) {
+        order.map { it.description(singleStage, manager, kpmEnabled) }
+    }
     val running = flow == Flow.RUN1 || flow == Flow.RUN2
 
-    // 流程只往前走：取临时 Root 和写分区期间隐藏「退出流程」入口，避免半途离开。
-    val busyStep = (current == JourneyStep.PREPARATION || current == JourneyStep.WRITE_FIRST ||
-        current == JourneyStep.WRITE_FINAL) && stepState == "RUNNING"
+    // 流程只往前走：取临时 Root、装模块和写分区期间隐藏「退出流程」入口，避免半途离开。
+    val busyStep = (current == JourneyStep.PREPARATION || current == JourneyStep.KPM_MODULE ||
+        current == JourneyStep.WRITE_FIRST || current == JourneyStep.WRITE_FINAL) && stepState == "RUNNING"
     val backLabel = when {
         busyStep -> null
         flow == Flow.COMPLETE -> null
@@ -179,7 +221,8 @@ internal fun BuildJourney(
     }
     val primary = when (flow) {
         Flow.SELECT -> "继续"
-        Flow.PREPARE1, Flow.PREPARE2 -> "开始阶段"
+        Flow.PREPARE1 -> if (singleStage) "开始构建" else "开始阶段"
+        Flow.PREPARE2 -> "开始阶段"
         Flow.RUN1, Flow.RUN2 -> when (stepState) {
             "READY", "FAILED" -> when (current) {
                 JourneyStep.PREPARATION -> "开始获取临时 Root"
@@ -189,6 +232,13 @@ internal fun BuildJourney(
                 JourneyStep.RESIGN_IMAGE -> "开始重签"
                 JourneyStep.WRITE_FIRST -> "开始写入"
                 JourneyStep.PREPARE_IMAGE -> "开始修补"
+                JourneyStep.KPM_PREPARE -> when (kpmDecision) {
+                    KpmDecision.UNDECIDED -> "请先选择是否开启 KPM"
+                    KpmDecision.SKIPPED -> "跳过并继续"
+                    KpmDecision.ENABLED -> if (stepState == "FAILED") "重试修补" else "确认并开始修补"
+                }
+                JourneyStep.KPM_RESIGN -> "开始链式重签"
+                JourneyStep.KPM_MODULE -> "开始安装模块"
                 JourneyStep.PROCESS_IMAGE -> "开始重签"
                 JourneyStep.WRITE_FINAL -> "开始写入"
             }
@@ -213,9 +263,13 @@ internal fun BuildJourney(
         else -> onContinue
     }
     val primaryBusy = running && stepState in setOf("RUNNING", "WAIT_AUTH", "WAIT_STORAGE")
-    val primaryEnabled = !running || stepState == "DONE" || stepState in setOf("READY", "FAILED")
+    val kpmWaitingDecision = running && current == JourneyStep.KPM_PREPARE &&
+        stepState in setOf("READY", "FAILED") && kpmDecision == KpmDecision.UNDECIDED
+    val primaryEnabled = !kpmWaitingDecision &&
+        (!running || stepState == "DONE" || stepState in setOf("READY", "FAILED"))
     val forwardCue = flow == Flow.SELECT || flow == Flow.DONE1 || flow == Flow.DONE2 ||
-        (running && stepState == "DONE")
+        (running && stepState == "DONE") ||
+        (running && current == JourneyStep.KPM_PREPARE && stepState in setOf("READY", "FAILED") && kpmDecision == KpmDecision.SKIPPED)
 
     val headerProgress = WizardMotion.headerProgress(flow, step, order.size, stepState, rootProgress)
     val macroSnapshot = MacroStageSnapshot(
@@ -223,6 +277,7 @@ internal fun BuildJourney(
         stage = stage,
         singleStage = singleStage,
         manager = manager,
+        kpmDecision = kpmDecision,
         steps = steps,
         order = order,
         stepIndex = step,
@@ -262,9 +317,11 @@ internal fun BuildJourney(
                 when (snap.flow) {
                     Flow.RUN1, Flow.RUN2 -> {
                         val activeStage = snap.stage ?: 1
+                        val snapKpmEnabled = snap.kpmDecision == KpmDecision.ENABLED
                         val cardSnap = StepCardSnapshot(
                             stage = activeStage,
                             singleStage = snap.singleStage,
+                            kpmDecision = snap.kpmDecision,
                             stepIndex = snap.stepIndex,
                             totalSteps = snap.order.size,
                             step = snap.currentStep,
@@ -294,9 +351,12 @@ internal fun BuildJourney(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     StageStepperRail(
+                                        flow = snap.flow,
                                         stage = activeStage,
                                         singleStage = snap.singleStage,
-                                        steps = snap.steps,
+                                        kpmEnabled = snapKpmEnabled,
+                                        order = snap.order,
+                                        currentStep = snap.currentStep,
                                         currentIndex = snap.stepIndex,
                                         stepState = snap.stepState,
                                         modifier = Modifier
@@ -304,7 +364,7 @@ internal fun BuildJourney(
                                             .widthIn(max = 310.dp),
                                     )
                                     StepPage(
-                                        pageKey = "${snap.flow.name}:${snap.stepIndex}",
+                                        pageKey = "${snap.flow.name}:${snap.currentStep.name}",
                                         ordinal = WizardMotion.pageOrdinal(snap.flow, snap.stepIndex),
                                         state = cardSnap,
                                         modifier = Modifier.weight(0.61f).fillMaxHeight(),
@@ -315,7 +375,7 @@ internal fun BuildJourney(
                                                 .verticalScroll(rememberScrollState())
                                                 .padding(end = horizontalPad, top = 8.dp, bottom = 8.dp),
                                         ) {
-                                            ActiveStepPane(card)
+                                            ActiveStepPane(card, onKpmDecision = onKpmDecision)
                                         }
                                     }
                                 }
@@ -329,7 +389,7 @@ internal fun BuildJourney(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 StepPage(
-                                    pageKey = "${snap.flow.name}:${snap.stepIndex}",
+                                    pageKey = "${snap.flow.name}:${snap.currentStep.name}",
                                     ordinal = WizardMotion.pageOrdinal(snap.flow, snap.stepIndex),
                                     state = cardSnap,
                                     modifier = Modifier.fillMaxSize(),
@@ -342,7 +402,7 @@ internal fun BuildJourney(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Column(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-                                            ActiveStepPane(card)
+                                            ActiveStepPane(card, onKpmDecision = onKpmDecision)
                                         }
                                     }
                                 }
@@ -362,13 +422,25 @@ internal fun BuildJourney(
                                 Flow.SELECT -> ManagerSelection(snap.manager, onManager, split)
                                 Flow.PREPARE1, Flow.PREPARE2 -> StagePreparation(
                                     stage = snap.stage ?: 1,
+                                    singleStage = snap.singleStage,
                                     manager = snap.manager,
                                     steps = snap.steps,
                                     split = split,
                                 )
                                 Flow.DONE1, Flow.DONE2 -> StageSummary(snap.stage ?: 1, snap.singleStage)
-                                Flow.RESTART1, Flow.RESTART2 -> RestartPage(snap.stage ?: 1, snap.singleStage, snap.manager)
-                                Flow.COMPLETE -> FinalSummary(snap.device, snap.manager, snap.finalRootState, snap.singleStage)
+                                Flow.RESTART1, Flow.RESTART2 -> RestartPage(
+                                    stage = snap.stage ?: 1,
+                                    singleStage = snap.singleStage,
+                                    manager = snap.manager,
+                                    kpmEnabled = snap.kpmDecision == KpmDecision.ENABLED,
+                                )
+                                Flow.COMPLETE -> FinalSummary(
+                                    device = snap.device,
+                                    manager = snap.manager,
+                                    rootState = snap.finalRootState,
+                                    singleStage = snap.singleStage,
+                                    kpmEnabled = snap.kpmDecision == KpmDecision.ENABLED,
+                                )
                                 Flow.RUN1, Flow.RUN2, Flow.HOME -> Unit
                             }
                         }
@@ -390,9 +462,12 @@ internal fun BuildJourney(
 }
 
 @Composable
-private fun ActiveStepPane(card: StepCardSnapshot) {
-    if (card.step == JourneyStep.PREPARATION) {
-        TempSessionPage(
+private fun ActiveStepPane(
+    card: StepCardSnapshot,
+    onKpmDecision: (KpmDecision) -> Unit = {},
+) {
+    when (card.step) {
+        JourneyStep.PREPARATION -> TempSessionPage(
             manager = card.manager,
             stage = card.stage,
             state = card.state,
@@ -402,28 +477,40 @@ private fun ActiveStepPane(card: StepCardSnapshot) {
             totalSteps = card.totalSteps,
             taskSlot = card.taskSlot,
         )
-    } else {
-        ActualStep(card)
+        JourneyStep.KPM_PREPARE -> KpmPreparePane(card, onKpmDecision)
+        else -> ActualStep(card)
     }
 }
 
 /** 「等待开始」状态下的固定说明；没有对应条目时沿用运行消息。 */
-private fun stepWaitingText(step: JourneyStep): String? = when (step) {
+private fun stepWaitingText(step: JourneyStep, kpmEnabled: Boolean = false, manager: String = "KernelSU"): String? = when (step) {
     JourneyStep.RESIGN_IMAGE -> "将把刚才提取的原厂镜像重签为 AOSP 镜像，用于调整您设备的信任链。"
     JourneyStep.WRITE_FIRST -> "将把上一步的产物写入您的设备，用于调整您设备的信任链。"
-    JourneyStep.WRITE_FINAL -> "已生成最终产物，接下来会将最终的 init_boot 和 vbmeta 写入您的设备。"
+    JourneyStep.KPM_RESIGN -> "将参照原厂 boot.img 的 AVB 参数，使用 testkey 为修补后的 PatchedImage/boot.img 做链式重签并校验父 vbmeta。"
+    JourneyStep.KPM_MODULE -> "将通过当前所选的 $manager ksud 安装内置 KPatch-Next 模块，重启后即可自动加载管理 KPM。"
+    JourneyStep.WRITE_FINAL -> if (kpmEnabled) {
+        "已生成最终产物，接下来会将最终的 boot、init_boot 和 vbmeta 整组写入您的设备。"
+    } else {
+        "已生成最终产物，接下来会将最终的 init_boot 和 vbmeta 写入您的设备。"
+    }
     else -> null
 }
 
 /** 「本步骤已完成」状态下的固定说明。 */
-private fun stepDoneText(step: JourneyStep, singleStage: Boolean = false): String? = when (step) {
+private fun stepDoneText(step: JourneyStep, singleStage: Boolean = false, kpmEnabled: Boolean = false): String? = when (step) {
     JourneyStep.EXPORT -> if (singleStage) {
-        "已提取到必要原厂镜像，大小和 SHA-256 回读校验均通过。检测到当前系统原生采用 AOSP 信任链，已自动切换为单阶段直通：跳过换 ABL 与中间重启，直接修补并写入固化。"
+        "已提取到必要原厂镜像，大小、SHA-256 与原厂 AOSP 信任链校验均通过，可继续修补并固化。"
     } else {
-        "已提取到必要原厂镜像，大小和 SHA-256 回读校验均通过，将按标准两阶段流程继续。"
+        "已提取到必要原厂镜像，大小和 SHA-256 回读校验均通过，可继续换钥重签并写入第一阶段镜像。"
     }
+    JourneyStep.KPM_RESIGN -> "boot.img 链式重签已完成并通过父 vbmeta CHAIN(boot) 公钥与载荷摘要验收，已输出至 FinalProduct/boot.img。"
+    JourneyStep.KPM_MODULE -> "内置 KPatch-Next 模块已通过管理器写入待生效队列，最终重启后自动启用。"
     JourneyStep.WRITE_FIRST -> "重签镜像已经写入，稍后请重启您的设备以应用。"
-    JourneyStep.WRITE_FINAL -> "写入成功，请您跟随指引，完成对设备的重启以应用。"
+    JourneyStep.WRITE_FINAL -> if (kpmEnabled) {
+        "boot、init_boot 与 vbmeta 已全部写入并通过回读校验，请跟随指引重启设备以启用常驻 Root 与 KPM。"
+    } else {
+        "写入成功，请您跟随指引，完成对设备的重启以应用。"
+    }
     else -> null
 }
 
@@ -432,6 +519,9 @@ private fun JourneyStep.reportsDeterminateProgress(): Boolean = this in setOf(
     JourneyStep.RESIGN_IMAGE,
     JourneyStep.WRITE_FIRST,
     JourneyStep.PREPARE_IMAGE,
+    JourneyStep.KPM_PREPARE,
+    JourneyStep.KPM_RESIGN,
+    JourneyStep.KPM_MODULE,
     JourneyStep.PROCESS_IMAGE,
     JourneyStep.WRITE_FINAL,
 )
@@ -537,10 +627,283 @@ private fun AppGrantRetryNotice(
 }
 
 @Composable
+private fun KpmPreparePane(
+    card: StepCardSnapshot,
+    onKpmDecision: (KpmDecision) -> Unit,
+) {
+    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
+    val decision = card.kpmDecision
+    val enabled = decision == KpmDecision.ENABLED
+    val skipped = decision == KpmDecision.SKIPPED
+    val state = card.state
+    val locked = state == "RUNNING"
+    val showDeterminate = card.progress > 0.005f || state == "DONE"
+    val pct = if (state == "DONE") 100 else (card.progress.coerceIn(0f, 1f) * 100f).toInt()
+    var rechooseAfterFailure by remember(card.stage, card.stepIndex) { mutableStateOf(false) }
+    LaunchedEffect(state) {
+        if (state == "RUNNING" || state == "READY") rechooseAfterFailure = false
+    }
+    // 选方案阶段只展示选项大卡片；点击确认开始修补后，选项大卡片移出屏幕，流程卡片从下方升起取代原位，一屏无滚动。
+    val showProcessCard = enabled && state != "READY" && !(state == "FAILED" && rechooseAfterFailure)
+
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = "步骤 ${card.stepIndex + 1} / ${card.totalSteps}",
+            color = P.sub,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+        )
+        Spacer(Modifier.height(6.dp))
+        BuildTitle(
+            title = "配置 KPM 支持",
+            detail = if (showProcessCard) "正在使用 KPatch-Next 0.13.5-2 修补原厂 boot.img" else "可选启用 KPatch-Next 内核补丁支持（LKM 方案）",
+        )
+        Spacer(Modifier.height(16.dp))
+
+        AnimatedContent(
+            targetState = showProcessCard,
+            transitionSpec = {
+                if (reducedMotion) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else if (targetState) {
+                    // 确认开启后：原选项大卡片向左移出屏幕，流程卡片从下方平滑升起落位。
+                    val enter = slideInVertically(
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 300f),
+                        initialOffsetY = { (it * 0.85f).roundToInt() },
+                    ) + fadeIn(tween(260, delayMillis = 80, easing = WizardMotion.EnterEasing))
+                    val exit = slideOutHorizontally(
+                        animationSpec = tween(300, easing = WizardMotion.ExitEasing),
+                        targetOffsetX = { -(it + 160) },
+                    ) + fadeOut(tween(200, easing = WizardMotion.ExitEasing))
+                    (enter togetherWith exit).using(SizeTransform(clip = false))
+                } else {
+                    // 失败后点「重新选择」返回：流程卡片向下淡出，选项卡片从左侧回到原位。
+                    val enter = slideInHorizontally(
+                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 320f),
+                        initialOffsetX = { -(it / 2) },
+                    ) + fadeIn(tween(240, delayMillis = 60, easing = WizardMotion.EnterEasing))
+                    val exit = slideOutVertically(
+                        animationSpec = tween(220, easing = WizardMotion.ExitEasing),
+                        targetOffsetY = { it / 2 },
+                    ) + fadeOut(tween(180, easing = WizardMotion.ExitEasing))
+                    (enter togetherWith exit).using(SizeTransform(clip = false))
+                }
+            },
+            label = "kpm-stage-swap",
+        ) { inProcess ->
+            if (!inProcess) {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    KpmDecisionOptionCard(
+                        title = "开启 KPM 支持",
+                        tag = "KPatch-Next",
+                        subtitle = "修补原厂 boot.img 并插入链式重签与模块安装，最终写入 boot、init_boot 与 vbmeta。",
+                        selected = enabled,
+                        enabled = !locked,
+                        onClick = { onKpmDecision(KpmDecision.ENABLED) },
+                    )
+                    KpmDecisionOptionCard(
+                        title = "跳过，仅固化管理器",
+                        tag = "精简流程",
+                        subtitle = "不改动 boot 分区，直接处理 ${card.manager} 镜像并仅写入 init_boot 与 vbmeta。",
+                        selected = skipped,
+                        enabled = !locked,
+                        onClick = { onKpmDecision(KpmDecision.SKIPPED) },
+                    )
+                }
+            } else {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(P.card)
+                        .border(1.dp, P.line, RoundedCornerShape(24.dp))
+                        .animateContentSize(animationSpec = WizardMotion.ContentSizeSpring)
+                        .padding(22.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        StatusBadgePill(state)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (state == "FAILED") {
+                                Text(
+                                    text = "重新选择",
+                                    color = P.sub,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(P.soft)
+                                        .clickable(role = Role.Button) { rechooseAfterFailure = true }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (state == "RUNNING" && showDeterminate) {
+                                Text(
+                                    text = "$pct%",
+                                    color = P.ink,
+                                    fontSize = 14.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    val detail = when (state) {
+                        "DONE" -> card.message.ifBlank { "boot.img 已完成 KPatch-Next 修补并写入 PatchedImage/boot.img，下一步将进行链式重签。" }
+                        else -> card.message.ifBlank { "正在调用 KPatch-Next 工具链修补内核镜像…" }
+                    }
+                    LocalSwap(detail, modifier = Modifier.fillMaxWidth()) { text ->
+                        Text(text, color = P.sub, fontSize = 14.sp, lineHeight = 22.sp)
+                    }
+                    LocalReveal(state == "RUNNING") {
+                        Column(Modifier.fillMaxWidth()) {
+                            Spacer(Modifier.height(16.dp))
+                            SmoothProgressBar(
+                                progress = card.progress,
+                                running = true,
+                                done = false,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(P.line))
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SlotMetaPill(
+                            label = "修补源",
+                            value = "FactoryImage/boot",
+                            modifier = Modifier.weight(1f),
+                        )
+                        SlotMetaPill(
+                            label = "修补产物",
+                            value = "PatchedImage/boot",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KpmDecisionOptionCard(
+    title: String,
+    tag: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val dark = P == Dark
+    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
+    val radio = when {
+        selected && dark -> R.drawable.ic_radio_on_dark
+        selected -> R.drawable.ic_radio_on_light
+        dark -> R.drawable.ic_radio_off_dark
+        else -> R.drawable.ic_radio_off_light
+    }
+    val shape = RoundedCornerShape(22.dp)
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !reducedMotion) 0.985f else 1f,
+        animationSpec = WizardMotion.PressSpring,
+        label = "kpm-choice-scale",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) P.ink else P.line,
+        animationSpec = tween(WizardMotion.LocalSwapMillis),
+        label = "kpm-choice-border",
+    )
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.65f
+            }
+            .clip(shape)
+            .background(P.card)
+            .border(if (selected) 2.dp else 1.dp, borderColor, shape)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                interactionSource = source,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = title,
+                    color = P.ink,
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(P.soft)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = tag,
+                        color = P.sub,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = subtitle,
+                color = P.sub,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+        }
+        AssetIcon(radio, null, Modifier.size(22.dp))
+    }
+}
+
+@Composable
 private fun ActualStep(card: StepCardSnapshot) {
     val step = card.step
     val state = card.state
-    val spec = remember(step, card.singleStage, card.manager) { step.description(card.singleStage, card.manager) }
+    val kpmEnabled = card.kpmDecision == KpmDecision.ENABLED
+    val spec = remember(step, card.singleStage, card.manager, kpmEnabled) {
+        step.description(card.singleStage, card.manager, kpmEnabled)
+    }
     val showDeterminate = step.reportsDeterminateProgress() && (card.progress > 0.005f || state == "DONE")
     val pct = if (state == "DONE") 100 else (card.progress.coerceIn(0f, 1f) * 100f).toInt()
 
@@ -593,8 +956,8 @@ private fun ActualStep(card: StepCardSnapshot) {
 
             val fallback = if (step == JourneyStep.EXPORT) spec.details else "文件与目录由应用自动处理。"
             val detail = when (state) {
-                "DONE" -> stepDoneText(step, card.singleStage) ?: card.message.ifBlank { fallback }
-                "READY" -> stepWaitingText(step) ?: card.message.ifBlank { fallback }
+                "DONE" -> stepDoneText(step, card.singleStage, kpmEnabled) ?: card.message.ifBlank { fallback }
+                "READY" -> stepWaitingText(step, kpmEnabled, card.manager) ?: card.message.ifBlank { fallback }
                 else -> card.message.ifBlank { fallback }
             }
             LocalSwap(detail, modifier = Modifier.fillMaxWidth()) { text ->
@@ -620,16 +983,44 @@ private fun ActualStep(card: StepCardSnapshot) {
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SlotMetaPill(
-                    label = "起始运行槽",
-                    value = card.taskSlot.ifBlank { "未确认" }.let { if (it == "A" || it == "B") "$it 槽" else it },
-                    modifier = Modifier.weight(1f),
-                )
-                SlotMetaPill(
-                    label = "当前运行槽",
-                    value = card.device.runningSlot?.let { "${it.label} 槽" } ?: "未确认",
-                    modifier = Modifier.weight(1f),
-                )
+                when (step) {
+                    JourneyStep.KPM_RESIGN -> {
+                        SlotMetaPill(
+                            label = "签名方式",
+                            value = "链式 CHAIN(boot)",
+                            modifier = Modifier.weight(1f),
+                        )
+                        SlotMetaPill(
+                            label = "输出产物",
+                            value = "FinalProduct/boot",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    JourneyStep.KPM_MODULE -> {
+                        SlotMetaPill(
+                            label = "安装通道",
+                            value = card.manager,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SlotMetaPill(
+                            label = "内置模块",
+                            value = "KPatch-Next v0.0.1",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    else -> {
+                        SlotMetaPill(
+                            label = "起始运行槽",
+                            value = card.taskSlot.ifBlank { "未确认" }.let { if (it == "A" || it == "B") "$it 槽" else it },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SlotMetaPill(
+                            label = "当前运行槽",
+                            value = card.device.runningSlot?.let { "${it.label} 槽" } ?: "未确认",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
         }
     }
@@ -661,32 +1052,46 @@ internal fun SlotMetaPill(label: String, value: String, modifier: Modifier = Mod
 
 /**
  * 平板横屏左侧的锚定步骤轨：同阶段推进时整轨不重绘、不晃动，
- * 连接脊线与当前激活项用临界阻尼弹簧顺滑向下延展。
+ * 开启 KPM 时在「配置 KPM 支持」下方丝滑插入「链式重签启动镜像」与「安装 KPatch-Next 模块」两行，
+ * 脊线与高亮滑块按每行真实布局坐标连续跟随，插拔过渡期间零错位。
  */
 @Composable
 private fun StageStepperRail(
+    flow: Flow,
     stage: Int,
     singleStage: Boolean,
-    steps: List<PreviewStep>,
+    kpmEnabled: Boolean,
+    order: List<JourneyStep>,
+    currentStep: JourneyStep,
     currentIndex: Int,
     stepState: String,
     modifier: Modifier = Modifier,
 ) {
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-    val completedProgress = when {
-        steps.size <= 1 -> 1f
-        else -> (currentIndex.toFloat() / steps.lastIndex).coerceIn(0f, 1f)
+    val density = LocalDensity.current
+    val rowHeight = 44.dp
+    val rowGap = 4.dp
+    val rowHeightPx = with(density) { rowHeight.toPx() }
+    val rowGapPx = with(density) { rowGap.toPx() }
+    val stridePx = rowHeightPx + rowGapPx
+
+    val supportsKpmInsert = flow == Flow.RUN2 || (flow == Flow.RUN1 && singleStage)
+    val railTemplate = remember(flow, singleStage, supportsKpmInsert) {
+        journeySteps(flow, singleStage, kpmEnabled = supportsKpmInsert)
     }
-    val spineFill by animateFloatAsState(
-        targetValue = completedProgress,
+    val rowTops = remember(flow, singleStage) { mutableStateMapOf<JourneyStep, Float>() }
+    val railScroll = rememberScrollState()
+
+    val targetTopPx = rowTops[currentStep] ?: (currentIndex.coerceAtLeast(0) * stridePx)
+    val activeTopPx by animateFloatAsState(
+        targetValue = targetTopPx,
         animationSpec = if (reducedMotion) tween(0) else WizardMotion.RailSpring,
-        label = "rail-spine",
+        label = "rail-active-top",
     )
-    val activeRowFraction by animateFloatAsState(
-        targetValue = currentIndex.coerceIn(0, (steps.size - 1).coerceAtLeast(0)).toFloat(),
-        animationSpec = if (reducedMotion) tween(0) else WizardMotion.RailSpring,
-        label = "rail-active-row",
-    )
+    LaunchedEffect(currentStep, kpmEnabled, targetTopPx) {
+        val desired = (targetTopPx - stridePx * 1.5f).coerceAtLeast(0f).roundToInt()
+        if (reducedMotion) railScroll.scrollTo(desired) else railScroll.animateScrollTo(desired)
+    }
 
     Column(
         modifier
@@ -711,14 +1116,20 @@ private fun StageStepperRail(
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
-                text = "${currentIndex + 1} / ${steps.size}",
-                color = P.sub,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                fontWeight = FontWeight.Medium,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-            )
+            LocalSwap(
+                targetState = "${currentIndex + 1} / ${order.size}",
+                alignment = Alignment.CenterEnd,
+                verticalDrift = 3.dp,
+            ) { counter ->
+                Text(
+                    text = counter,
+                    color = P.sub,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(P.line))
@@ -726,96 +1137,200 @@ private fun StageStepperRail(
 
         val lineColor = P.line
         val inkColor = P.ink
-        val rowHeight = 44.dp
-        val rowGap = 4.dp
-        // 液态拉伸感：滑块在两行之间移动中途纵向轻微拉长，落位后平滑回弹至标准高度。
-        val travelFrac = abs(activeRowFraction - kotlin.math.floor(activeRowFraction))
-        val stretchDp = if (reducedMotion) 0.dp else (10f * sin(travelFrac * PI).toFloat()).dp
+        val travelFrac = (abs(activeTopPx - targetTopPx) / stridePx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val stretchDp = if (reducedMotion) 0.dp else (9f * sin(travelFrac * PI).toFloat()).dp
 
-        Box(Modifier.fillMaxWidth()) {
-            // 物理滑移高亮胶囊 + 液态拉伸：零重排 GPU 合成。
-            if (steps.isNotEmpty()) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(rowHeight)
-                        .graphicsLayer {
-                            val stride = (rowHeight + rowGap).toPx()
-                            translationY = activeRowFraction * stride
-                            scaleY = 1f + stretchDp.toPx() / rowHeight.toPx()
-                        }
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(P.soft)
-                )
-            }
-            // 背景脊线 + 动态推进脊线（严格从节点中心连接到节点中心：8dp 行内边距 + 14dp 节点半宽 = 22dp）。
-            if (steps.size > 1) {
-                Canvas(
-                    Modifier
-                        .matchParentSize()
-                        .padding(start = 22.dp, top = rowHeight / 2, bottom = rowHeight / 2)
-                ) {
-                    val x = 0f
-                    drawLine(
-                        color = lineColor,
-                        start = Offset(x, 0f),
-                        end = Offset(x, size.height),
-                        strokeWidth = 2.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                    if (spineFill > 0.001f) {
-                        drawLine(
-                            color = inkColor,
-                            start = Offset(x, 0f),
-                            end = Offset(x, size.height * spineFill),
-                            strokeWidth = 2.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
-                steps.forEachIndexed { index, item ->
-                    val finished = index < currentIndex || (index == currentIndex && stepState == "DONE")
-                    val active = index == currentIndex
-                    val titleColor by animateColorAsState(
-                        targetValue = when {
-                            active -> P.ink
-                            finished -> P.ink.copy(alpha = 0.78f)
-                            else -> P.sub
-                        },
-                        animationSpec = tween(WizardMotion.LocalSwapMillis),
-                        label = "step-row-title-$index",
-                    )
-                    Row(
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(railScroll),
+        ) {
+            Box(Modifier.fillMaxWidth()) {
+                // 物理滑移高亮胶囊 + 液态拉伸：按当前激活步骤真实 Y 坐标滑移。
+                if (order.isNotEmpty()) {
+                    Box(
                         Modifier
                             .fillMaxWidth()
                             .height(rowHeight)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        StepNodeDot(
-                            index = index + 1,
-                            finished = finished,
-                            active = active,
-                            running = active && stepState == "RUNNING",
-                        )
-                        Text(
-                            text = item.title,
-                            color = titleColor,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                            .graphicsLayer {
+                                translationY = activeTopPx
+                                scaleY = 1f + stretchDp.toPx() / rowHeight.toPx()
+                            }
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(P.soft)
+                    )
+                }
+                // 背景脊线 + 动态推进脊线：严格对齐首项中心到末项中心与当前激活项中心。
+                if (order.size > 1) {
+                    val firstCenterY = (rowTops[order.first()] ?: 0f) + rowHeightPx / 2f
+                    val lastCenterY = (rowTops[order.last()] ?: (order.lastIndex * stridePx)) + rowHeightPx / 2f
+                    val activeCenterY = (activeTopPx + rowHeightPx / 2f).coerceIn(firstCenterY, lastCenterY.coerceAtLeast(firstCenterY))
+                    Canvas(Modifier.matchParentSize()) {
+                        val x = 22.dp.toPx()
+                        if (lastCenterY > firstCenterY) {
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(x, firstCenterY),
+                                end = Offset(x, lastCenterY),
+                                strokeWidth = 2.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                            if (activeCenterY > firstCenterY + 0.5f) {
+                                drawLine(
+                                    color = inkColor,
+                                    start = Offset(x, firstCenterY),
+                                    end = Offset(x, activeCenterY),
+                                    strokeWidth = 2.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(Modifier.fillMaxWidth()) {
+                    railTemplate.forEachIndexed { templateIdx, itemStep ->
+                        val isKpmExtra = itemStep == JourneyStep.KPM_RESIGN || itemStep == JourneyStep.KPM_MODULE
+                        val visible = !isKpmExtra || kpmEnabled
+                        val activeIdx = order.indexOf(itemStep)
+                        var lastShownNumber by remember(itemStep) { mutableIntStateOf(templateIdx + 1) }
+                        if (activeIdx >= 0) lastShownNumber = activeIdx + 1
+                        val finished = activeIdx >= 0 && (activeIdx < currentIndex || (activeIdx == currentIndex && stepState == "DONE"))
+                        val active = activeIdx == currentIndex
+                        val isLast = templateIdx == railTemplate.lastIndex
+
+                        if (isKpmExtra) {
+                            AnimatedVisibility(
+                                visible = visible,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned { coords ->
+                                        if (visible) rowTops[itemStep] = coords.positionInParent().y
+                                    },
+                                enter = if (reducedMotion) {
+                                    fadeIn(tween(0))
+                                } else {
+                                    expandVertically(
+                                        animationSpec = WizardMotion.ContentSizeSpring,
+                                        expandFrom = Alignment.Top,
+                                    ) + fadeIn(
+                                        tween(240, delayMillis = 45, easing = WizardMotion.EnterEasing),
+                                    ) + slideInHorizontally(
+                                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+                                        initialOffsetX = { -it / 5 },
+                                    )
+                                },
+                                exit = if (reducedMotion) {
+                                    fadeOut(tween(0))
+                                } else {
+                                    shrinkVertically(
+                                        animationSpec = WizardMotion.ContentSizeSpring,
+                                        shrinkTowards = Alignment.Top,
+                                    ) + fadeOut(tween(150, easing = WizardMotion.ExitEasing))
+                                },
+                            ) {
+                                StepperRailRow(
+                                    step = itemStep,
+                                    number = lastShownNumber,
+                                    finished = finished,
+                                    active = active,
+                                    running = active && stepState == "RUNNING",
+                                    kpmBadge = true,
+                                    rowHeight = rowHeight,
+                                    bottomGap = if (isLast) 0.dp else rowGap,
+                                )
+                            }
+                        } else {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned { coords ->
+                                        rowTops[itemStep] = coords.positionInParent().y
+                                    },
+                            ) {
+                                StepperRailRow(
+                                    step = itemStep,
+                                    number = lastShownNumber,
+                                    finished = finished,
+                                    active = active,
+                                    running = active && stepState == "RUNNING",
+                                    kpmBadge = false,
+                                    rowHeight = rowHeight,
+                                    bottomGap = if (isLast) 0.dp else rowGap,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StepperRailRow(
+    step: JourneyStep,
+    number: Int,
+    finished: Boolean,
+    active: Boolean,
+    running: Boolean,
+    kpmBadge: Boolean,
+    rowHeight: Dp,
+    bottomGap: Dp,
+) {
+    val titleColor by animateColorAsState(
+        targetValue = when {
+            active -> P.ink
+            finished -> P.ink.copy(alpha = 0.78f)
+            else -> P.sub
+        },
+        animationSpec = tween(WizardMotion.LocalSwapMillis),
+        label = "step-row-title-${step.name}",
+    )
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(rowHeight)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            StepNodeDot(
+                index = number,
+                finished = finished,
+                active = active,
+                running = running,
+            )
+            Text(
+                text = step.title,
+                color = titleColor,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (kpmBadge) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (active) P.card else P.soft)
+                        .border(1.dp, P.line, RoundedCornerShape(50))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = "KPM",
+                        color = P.sub,
+                        fontSize = 9.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        if (bottomGap > 0.dp) Spacer(Modifier.height(bottomGap))
     }
 }
 
@@ -954,7 +1469,7 @@ private fun BuildHeader(flow: Flow, stage: Int?, singleStage: Boolean, step: Int
     )
     val stageTag = when {
         flow == Flow.COMPLETE -> "已完成"
-        singleStage && flow in setOf(Flow.RUN1, Flow.DONE2, Flow.RESTART2) -> "单阶段直通"
+        singleStage && flow in setOf(Flow.PREPARE1, Flow.RUN1, Flow.DONE2, Flow.RESTART2) -> "单阶段直通"
         stage == 1 -> "第一阶段"
         stage == 2 -> "第二阶段"
         else -> "准备"
@@ -962,7 +1477,7 @@ private fun BuildHeader(flow: Flow, stage: Int?, singleStage: Boolean, step: Int
     val stepCounter = when {
         stage == null -> null
         step != null -> "$step / $total"
-        singleStage && flow in setOf(Flow.DONE2, Flow.RESTART2) -> "单阶段 · 1 次重启"
+        singleStage && flow in setOf(Flow.PREPARE1, Flow.DONE2, Flow.RESTART2) -> "单阶段 · 1 次重启"
         else -> "阶段 $stage / 2"
     }
     val trackColor = P.line
@@ -1340,7 +1855,14 @@ private fun ManagerChoice(spec: ManagerSpec, selected: Boolean, onClick: () -> U
 }
 
 @Composable
-private fun StagePreparation(stage: Int, manager: String, steps: List<PreviewStep>, split: Boolean) {
+private fun StagePreparation(
+    stage: Int,
+    singleStage: Boolean,
+    manager: String,
+    steps: List<PreviewStep>,
+    split: Boolean,
+) {
+    val isSingleTrack = stage == 1 && singleStage
     TwoPane(
         split = split,
         introduction = {
@@ -1351,7 +1873,7 @@ private fun StagePreparation(stage: Int, manager: String, steps: List<PreviewSte
                     .padding(horizontal = 11.dp, vertical = 5.dp),
             ) {
                 Text(
-                    text = "阶段 $stage / 2 · 共 ${steps.size} 步",
+                    text = if (isSingleTrack) "单阶段直通 · 共 ${steps.size} 步" else "阶段 $stage / 2 · 共 ${steps.size} 步",
                     color = P.sub,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -1362,8 +1884,11 @@ private fun StagePreparation(stage: Int, manager: String, steps: List<PreviewSte
             Spacer(Modifier.height(14.dp))
             BuildTitle(
                 title = if (stage == 1) "准备开始构建" else "准备第二阶段",
-                detail = if (stage == 1) "本阶段将完成设备核对、获取临时 Root、提取原厂分区镜像、换钥重签并写入当前运行槽，完成后需重启一次设备。"
-                else "重启后临时 Root 已失效，本阶段会重新获取一次，再处理 $manager 的镜像。",
+                detail = when {
+                    isSingleTrack -> "当前系统原生信任 AOSP 签名，全程走单阶段直通：完成设备核对、获取临时 Root、提取原厂镜像、修补 $manager 镜像、可选配置 KPM 支持并写入最终镜像，只需重启一次设备。"
+                    stage == 1 -> "本阶段将完成设备核对、获取临时 Root、提取原厂分区镜像、换钥重签并写入当前运行槽，完成后需重启一次设备。"
+                    else -> "重启后临时 Root 已失效，本阶段会重新获取一次，再修补 $manager 镜像、可选配置 KPM 支持并写入最终镜像。"
+                },
             )
         },
         supporting = {
@@ -1375,8 +1900,8 @@ private fun StagePreparation(stage: Int, manager: String, steps: List<PreviewSte
                     .border(1.dp, P.line, RoundedCornerShape(24.dp))
                     .padding(20.dp)
             ) {
-                Text("本阶段内容", color = P.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(14.dp))
+                Text(if (isSingleTrack) "本次流程内容" else "本阶段内容", color = P.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(if (steps.size >= 7) 11.dp else 14.dp))
                 val lineColor = P.line
                 Box(Modifier.fillMaxWidth()) {
                     if (steps.size > 1) {
@@ -1393,7 +1918,7 @@ private fun StagePreparation(stage: Int, manager: String, steps: List<PreviewSte
                             )
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(if (steps.size >= 7) 9.dp else 12.dp)) {
                         steps.forEachIndexed { index, item ->
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -1495,7 +2020,12 @@ private fun StageSummary(stage: Int, singleStage: Boolean = false) {
  * 重启页：两阶段与单阶段直通各自清晰说明写入范围。
  */
 @Composable
-private fun RestartPage(stage: Int, singleStage: Boolean = false, manager: String = "KernelSU") {
+private fun RestartPage(
+    stage: Int,
+    singleStage: Boolean = false,
+    manager: String = "KernelSU",
+    kpmEnabled: Boolean = false,
+) {
     val restartIcon = if (P == Dark) R.drawable.ic_restart_dark else R.drawable.ic_restart_light
     if (stage == 1) {
         Column(
@@ -1546,8 +2076,12 @@ private fun RestartPage(stage: Int, singleStage: Boolean = false, manager: Strin
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (singleStage) "单阶段直通已完成 init_boot 与 vbmeta 写入(未改动 ABL 与其余分区)，重启一次即可常驻 Root。"
-                    else "已完成所有镜像的写入，请您进行最终重启。",
+                    when {
+                        singleStage && kpmEnabled -> "单阶段直通已完成 boot、init_boot 与 vbmeta 写入(未改动 ABL 与其余分区)，重启一次即可常驻 Root 并启用 KPM。"
+                        singleStage -> "单阶段直通已完成 init_boot 与 vbmeta 写入(未改动 ABL 与其余分区)，重启一次即可常驻 Root。"
+                        kpmEnabled -> "已完成 boot、init_boot 与 vbmeta 的写入并暂存 KPatch-Next 模块，请您进行最终重启。"
+                        else -> "已完成所有镜像的写入，请您进行最终重启。"
+                    },
                     color = P.sub,
                     fontSize = 14.sp,
                     lineHeight = 22.sp,
@@ -1565,12 +2099,20 @@ private fun RestartPage(stage: Int, singleStage: Boolean = false, manager: Strin
         ) {
             Text("本步骤写入内容", color = P.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(12.dp))
-            listOf(
-                "init_boot：$manager 补丁 + 重新打好的 AVB 尾部",
-                if (singleStage) "vbmeta：基于原厂 AOSP 描述符非链式重拼并签名(未替换 ABL)"
-                else "vbmeta：非链式重拼并用 testkey 重新签名",
-                "两个分区都做了整份备份与写后读回校验",
-            ).forEach { line ->
+            buildList {
+                if (kpmEnabled) {
+                    add("boot：KPatch-Next 内核补丁 + testkey 链式 AVB 签名尾部")
+                }
+                add("init_boot：$manager 补丁 + 重新打好的 AVB 尾部")
+                add(
+                    if (singleStage) "vbmeta：基于原厂 AOSP 描述符非链式重拼并签名(未替换 ABL)"
+                    else "vbmeta：非链式重拼并用 testkey 重新签名"
+                )
+                add(
+                    if (kpmEnabled) "三个分区都做了整份备份与写后读回校验，KPatch-Next 模块将在重启后生效"
+                    else "两个分区都做了整份备份与写后读回校验"
+                )
+            }.forEach { line ->
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1585,7 +2127,13 @@ private fun RestartPage(stage: Int, singleStage: Boolean = false, manager: Strin
 }
 
 @Composable
-private fun FinalSummary(device: DetectedDevice, manager: String, rootState: String, singleStage: Boolean = false) {
+private fun FinalSummary(
+    device: DetectedDevice,
+    manager: String,
+    rootState: String,
+    singleStage: Boolean = false,
+    kpmEnabled: Boolean = false,
+) {
     Column(
         Modifier.widthIn(max = 620.dp).fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1609,6 +2157,8 @@ private fun FinalSummary(device: DetectedDevice, manager: String, rootState: Str
             ResultLine("构建路径", if (singleStage) "单阶段直通(原厂已信任 AOSP)" else "标准两阶段")
             Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(P.line))
             ResultLine("所选管理器", manager)
+            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(P.line))
+            ResultLine("KPM 支持", if (kpmEnabled) "已启用 (KPatch-Next)" else "未启用")
             Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(P.line))
             ResultLine("最终 Root 状态", rootState)
         }

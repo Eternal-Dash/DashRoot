@@ -18,8 +18,8 @@ android {
         applicationId = "com.eternal.root"
         minSdk = 26
         targetSdk = 35
-        versionCode = 106
-        versionName = "1.2.0"
+        versionCode = 107
+        versionName = "1.3.0"
         ndk { abiFilters += "arm64-v8a" }
         resourceConfigurations += listOf("zh-rCN", "zh", "en")
     }
