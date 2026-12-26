@@ -75,25 +75,47 @@ internal object FactoryBackupWorker {
                         images.map { MaterialRecord(it.partition, it.filename, it.size, it.sha256) },
                         allowMissingOptional = true,
                     )
-                    // 校验完原厂镜像后执行信任链探测，并按系统版本门禁收敛构建路径：
-                    // 仅 ZUXOS 1.5.10.183 以下（早期 Android 16）且原厂 vbmeta 通过全部密码学自检时开放单阶段直通，
-                    // 183 及以上一律强制标准两阶段，避免正常双流程设备被误拐进单流程。
-                    val testkeySha1 = app.assets.open("testkey_rsa4096.pk8").use {
-                        AvbResign.sha1Hex(AvbResign.pubBlob(AvbResign.loadKey(it)))
+                    // 校验完原厂镜像后执行 9 道密码学信任链探针（零版本号白名单，含 abl.img 信任锚与 A17 vbmeta_system 动态归属）：
+                    // UNKNOWN 代表镜像缺失/损坏/验签或归属异常，必须直接阻断，绝不带病当双阶段写入。
+                    val testkeyBlob = app.assets.open("testkey_rsa4096.pk8").use {
+                        AvbResign.pubBlob(AvbResign.loadKey(it))
                     }
-                    // 直接以实时设备事实做路线门禁判定，避免依赖调用方传入的历史检查点版本字符串。
-                    val liveVersion = readDeviceFacts().zuxosVersion
+                    val testkeySha1 = AvbResign.sha1Hex(testkeyBlob)
+                    val bundledAblSha256 = runCatching {
+                        app.assets.open("abl/abl_259_aosp.img").use { stream ->
+                            val md = java.security.MessageDigest.getInstance("SHA-256")
+                            val buf = ByteArray(1 shl 16)
+                            while (true) {
+                                val n = stream.read(buf)
+                                if (n <= 0) break
+                                md.update(buf, 0, n)
+                            }
+                            md.digest().joinToString("") { "%02x".format(it) }
+                        }
+                    }.getOrNull()
                     val trust = BuildRoutePolicy.resolve(
-                        probe = AospTrustProbe.evaluate(File(workspace, ExportSlotTag.FACTORY_DIR), testkeySha1),
-                        zuxosVersion = liveVersion,
-                        androidRelease = android.os.Build.VERSION.RELEASE,
+                        probe = AospTrustProbe.evaluate(
+                            factoryDir = File(workspace, ExportSlotTag.FACTORY_DIR),
+                            expectedTestkeySha1 = testkeySha1,
+                            expectedPublicKeyBlob = testkeyBlob,
+                            bundledAospAblSha256 = bundledAblSha256,
+                            requireAblCheck = true,
+                        ),
                     )
+                    check(!trust.isBlocked) {
+                        "原厂镜像密码学核验未通过，已阻断流程：${trust.reason}"
+                    }
                     val json = JSONObject().put("format", "dashroot-factory-backup-v1")
                         .put("task_id", id).put("running_slot_at_start", slot.label)
                         .put("firmware", version).put("model", android.os.Build.MODEL)
                         .put("completed_at_ms", System.currentTimeMillis())
                         .put("overwrite_policy", "replace")
                         .put("build_route", trust.route.wireName)
+                        .put("trust_verdict", trust.verdict.wireName)
+                        .put("init_boot_hash_owner", trust.initBootHashOwner)
+                        .put("init_boot_has_footer", trust.initBootHasFooter)
+                        .put("abl_trusts_aosp", trust.ablTrustsAospTestkey)
+                        .put("abl_status", trust.ablStatus)
                         .put("vbmeta_key_sha1", trust.vbmetaKeySha1)
                         .put("vbmeta_key_bits", trust.vbmetaKeyBits)
                         .put("images", records).toString(2)

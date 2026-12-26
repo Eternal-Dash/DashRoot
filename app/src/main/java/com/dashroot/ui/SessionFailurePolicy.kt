@@ -36,6 +36,12 @@ internal enum class SessionFailure {
     /** 拿到了高权限会话，但管理器侧不满足（ksud 缺失 / fixup 失败 / KMI 无法解析）。 */
     MODULE_BLOCKED,
 
+    /** 扩展后端干净未命中，可在同开机热重试一次。 */
+    CLEAN_MISS,
+
+    /** 外置后端配置/参数/release 校验被拒（退出码 78 / CONFIG_REJECT），无利用副作用，不重试且不锁重启门禁。 */
+    CONFIG_REJECT,
+
     /** 进程正常结束，但没有任何模块加载迹象。 */
     MODULE_NOT_LOADED,
 }
@@ -88,6 +94,7 @@ private val MODULE_BLOCK_EVIDENCE = listOf(
     if (timedOut || exit == TempSessionEvaluator.TIMEOUT_EXIT) return SessionFailure.TIMEOUT
 
     val combined = transcript + "\n" + scriptLog
+    if (exit == 78 || combined.contains("CONFIG_REJECT")) return SessionFailure.CONFIG_REJECT
     val killedBySystem = exit == 137
     val moduleRefused = MODULE_BLOCK_EVIDENCE.any { combined.contains(it) }
     val moduleReported = combined.contains("KernelSU module loaded") || combined.contains("KernelSU ready")

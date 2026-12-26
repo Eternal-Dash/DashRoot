@@ -586,7 +586,88 @@ internal object AvbTool {
         }
     }
 
-    /* ---------------- make_vbmeta_image ---------------- */
+    /* ---------------- make_vbmeta_image & A17 无尾部/合并重建 ---------------- */
+
+    /**
+     * 面向 Android 17 无 `AVBf` 尾部纯 `ANDROID!` 镜像的 `preserveFooterless` 预备函数：
+     * 流式复制净载荷到 [dst] 并按 4096 B 块对齐补零（绝不追加 `AVBf` 尾部），
+     * 返回对齐后的有效载荷长度（用于计算父分区 `HASH(init_boot)` 摘要）。
+     */
+    fun prepareFooterlessImage(src: File, dst: File, partitionSize: Long): Long {
+        if (partitionSize <= 0L || partitionSize % BLOCK != 0L) {
+            throw IOException("partition_size $partitionSize 不是 $BLOCK 的正倍数")
+        }
+        val existingFooter = readFooter(src)
+        val payloadLen = existingFooter?.originalImageSize ?: src.length()
+        if (payloadLen <= 0L) throw IOException("源镜像有效载荷为空(${src.name})")
+        val alignedLen = roundUp(payloadLen, BLOCK.toLong())
+        if (alignedLen > partitionSize) {
+            throw IOException("无尾部镜像对齐后长度($alignedLen B)超过分区容量($partitionSize B)")
+        }
+        if (dst.exists() && !dst.delete()) throw IOException("无法清理旧临时文件：${dst.name}")
+        RandomAccessFile(src, "r").use { input ->
+            RandomAccessFile(dst, "rw").use { output ->
+                output.setLength(0L)
+                val buf = ByteArray(1 shl 20)
+                var left = payloadLen
+                input.seek(0L)
+                while (left > 0L) {
+                    val read = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                    if (read <= 0) throw IOException("复制无尾部镜像提前结束")
+                    output.write(buf, 0, read)
+                    left -= read
+                }
+                writeZeros(output, alignedLen - payloadLen)
+                output.fd.sync()
+            }
+        }
+        return alignedLen
+    }
+
+    /**
+     * 无损合并描述符并重建父 vbmeta / vbmeta_system：
+     * - 完整保留 [baseVbmeta] 内全部 `PROP` / `HASHTREE` / 其他分区的 `HASH` / `CHAIN` 描述符；
+     * - 仅按 `<descClassName>_<partitionName>` 键覆盖 [overrideDescriptors] 中指定的条目（如 `AvbHashDescriptor_init_boot`）；
+     * - 保留原头部的 `rollbackIndexLocation`、`rollbackIndex`、`flags`、`requiredMinor` 与最小填充体积（如 65,536 B）。
+     */
+    fun buildVbmetaMergingDescriptors(
+        baseVbmeta: File,
+        overrideDescriptors: List<Desc>,
+        key: PrivateKey,
+        algId: Int,
+        rollbackIndex: Long,
+        flags: Int,
+        rollbackIndexLocation: Int,
+        requiredMinor: Int = 0,
+        minPaddedSize: Int = BLOCK,
+    ): ByteArray {
+        val props = ByteArrayOutputStream()
+        val named = TreeMap<String, ByteArray>()
+        fun ingest(descs: List<Desc>) {
+            for (d in descs) {
+                if (d.tag == 0 || d.tag == 3) {
+                    props.write(d.raw)
+                } else if (d.partitionName != null) {
+                    named[descClassName(d.tag) + "_" + d.partitionName] = d.raw
+                } else {
+                    props.write(d.raw)
+                }
+            }
+        }
+        ingest(descriptors(baseVbmeta))
+        ingest(overrideDescriptors)
+        val list = ArrayList<ByteArray>()
+        if (props.size() > 0) list.add(props.toByteArray())
+        for (entry in named.values) list.add(entry)
+        val blob = buildVbmeta(list, key, algId, rollbackIndex, flags, rollbackIndexLocation, requiredMinor)
+        val padTarget = maxOf(roundUp(blob.size.toLong(), BLOCK.toLong()).toInt(), minPaddedSize)
+        if (padTarget > blob.size) {
+            val padded = ByteArray(padTarget)
+            System.arraycopy(blob, 0, padded, 0, blob.size)
+            return padded
+        }
+        return blob
+    }
 
     fun buildVbmetaFromImages(
         images: List<File>,

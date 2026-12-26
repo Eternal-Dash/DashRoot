@@ -94,7 +94,7 @@ internal object KsuPatchWorker {
 
     internal fun defaultPolicyFor(spec: ManagerSpec): KsudPolicy = when (spec.kind) {
         ManagerKind.KERNELSU -> KsudPolicy.INSTALLED_THEN_BUNDLED
-        ManagerKind.SUKISU_NOVA -> KsudPolicy.INSTALLED_ONLY
+        else -> KsudPolicy.INSTALLED_ONLY
     }
 
     @Synchronized
@@ -113,30 +113,93 @@ internal object KsuPatchWorker {
         check(src.isFile && src.length() > 0) { "FactoryImage 里缺少 init_boot.img，请先完成提取。" }
         val outDir = File(workspace, OUT_DIR)
         check(outDir.isDirectory || outDir.mkdirs()) { "无法创建 PatchedImage 目录" }
-        val resolution = when (
-            val result = AndroidKsudLocator.locate(
+        val installed = inspectManager(app, spec)
+        val installedCode = installed.installedVersionCode
+        var cloudBundle = if (installedCode != null && installed.signerTrusted == true) {
+            ManagerUpdateRepository.findVerifiedBundle(app, spec.kind, expectedVersionCode = installedCode)
+        } else null
+
+        // 1. 优先尝试从已安装管理器读取配套 ksud；不急于静默回退内置版
+        val installedKsud = if (policy != KsudPolicy.BUNDLED_ONLY) {
+            AndroidKsudLocator.locate(
                 context = app,
                 spec = spec,
-                policy = policy,
+                policy = KsudPolicy.INSTALLED_ONLY,
                 allowPrAndCustomSigner = true,
             )
-        ) {
-            is KsudResolution.Found -> result
-            is KsudResolution.NotFound -> {
-                val installedNow = inspectManager(app, spec).status != ManagerInstallStatus.MISSING
-                val hint = if (installedNow) {
-                    "已检测到 ${spec.displayName}，但未能识别其配套修补组件(可能为高版本结构变化或系统限制读取)，可尝试换用内置正式版后重试"
-                } else {
-                    "未找到已安装的 ${spec.displayName} 配套修补工具，请先安装 ${spec.displayName} 后重试"
-                }
-                error("$hint(${result.reasons.joinToString(" | ")})")
+        } else null
+        val bundledKsud = if (policy != KsudPolicy.INSTALLED_ONLY) {
+            AndroidKsudLocator.locate(
+                context = app,
+                spec = spec,
+                policy = KsudPolicy.BUNDLED_ONLY,
+                allowPrAndCustomSigner = true,
+            )
+        } else null
+
+        val preExtractedCloudKsud = cloudBundle?.extractedKsudFile?.takeIf { it.isFile && it.canRead() }
+        val extractedCloud = if (preExtractedCloudKsud == null || cloudBundle?.lkmFile == null || cloudBundle.ksuinitFile == null) {
+            cloudBundle?.let { bundle ->
+                val dir = File(app.filesDir, "cloud-patch-extract/${spec.id}-${bundle.release.versionCode}")
+                runCatching {
+                    KsuPackageExtractor.extractFromApk(bundle.apkFile, dir, spec.cliNaming)
+                }.onFailure { err ->
+                    log(app, "云端验真 APK 只读解包失败: ${err.message}")
+                }.getOrNull()
             }
+        } else null
+
+        val primaryLocated: LocatedKsud? = when {
+            installedKsud is KsudResolution.Found -> {
+                installedKsud.diagnostics.forEach { log(app, it) }
+                installedKsud.located
+            }
+            preExtractedCloudKsud != null -> {
+                preExtractedCloudKsud.setReadable(true, false)
+                preExtractedCloudKsud.setExecutable(true, false)
+                LocatedKsud(
+                    file = preExtractedCloudKsud,
+                    source = KsudSource.INSTALLED,
+                    sha256 = cloudBundle?.extractedKsudSha256 ?: sha256(preExtractedCloudKsud),
+                    managerPackage = spec.officialPackage,
+                    managerVersionCode = cloudBundle?.release?.versionCode,
+                )
+            }
+            extractedCloud?.ksudFile?.isFile == true -> {
+                val f = checkNotNull(extractedCloud.ksudFile)
+                f.setReadable(true, false)
+                f.setExecutable(true, false)
+                LocatedKsud(
+                    file = f,
+                    source = KsudSource.INSTALLED,
+                    sha256 = extractedCloud.ksudSha256,
+                    managerPackage = spec.officialPackage,
+                    managerVersionCode = cloudBundle?.release?.versionCode,
+                )
+            }
+            bundledKsud is KsudResolution.Found -> {
+                bundledKsud.diagnostics.forEach { log(app, it) }
+                bundledKsud.located
+            }
+            else -> null
         }
-        val located = resolution.located
+
+        val ksudForKmiProbe = primaryLocated?.file ?: (bundledKsud as? KsudResolution.Found)?.located?.file
+        val located = primaryLocated ?: run {
+            val reasons = buildList {
+                if (installedKsud is KsudResolution.NotFound) addAll(installedKsud.reasons)
+                if (bundledKsud is KsudResolution.NotFound) addAll(bundledKsud.reasons)
+            }
+            val hint = if (installed.status != ManagerInstallStatus.MISSING) {
+                "已检测到 ${spec.displayName}，但未能识别其配套修补组件(可能为高版本结构变化或系统限制读取)，可尝试在「更多 → 方案更新」下载同版本或改用内置正式版后重试"
+            } else {
+                "未找到已安装的 ${spec.displayName} 配套修补工具，请先安装 ${spec.displayName} 后重试"
+            }
+            error("$hint(${reasons.joinToString(" | ")})")
+        }
         val ksud = located.file
         log(app, "源：" + SRC_REL + "(" + src.length() + " B，sha256=" + sha256(src).take(16) + ")")
         log(app, "ksud ${located.source} ${ksud.absolutePath} (sha256=${located.sha256.take(16)})")
-        resolution.diagnostics.forEach { log(app, it) }
 
         // 清掉上一轮的产物，避免"最新文件"把旧镜像当成本轮结果。
         outDir.listFiles()?.forEach { stale ->
@@ -146,18 +209,73 @@ internal object KsuPatchWorker {
         }
 
         mutable.value = mutable.value.copy(message = "正在识别设备 KMI", progress = 0.05f)
-        val kmi = detectKmi(app, ksud)
+        val kmi = detectKmi(app, ksudForKmiProbe ?: ksud, workspace)
         if (kmi.isBlank()) {
             log(app, "未能识别 KMI，交给 ksud 自行判定")
         } else {
             log(app, "设备 KMI：" + kmi)
         }
 
+        // 2. 若命中云端新版管理器且当前已装该版本，确保对应 KMI 的同源 lkm.ko 与 ksuinit 已就绪（供 W^X 解耦修补使用）
+        val needsRemoteInit = spec.updateSpec?.ksuinitAssetName != null
+        if (cloudBundle != null && kmi.isNotBlank() && (cloudBundle.lkmFile == null || (needsRemoteInit && cloudBundle.ksuinitFile == null))) {
+            if (cloudBundle.release.lkmAssetsByKmi.containsKey(kmi) && (!needsRemoteInit || cloudBundle.release.ksuinitAsset != null)) {
+                log(app, "本地已验真云端包缺少 $kmi 对应 LKM，尝试按需补下并校验…")
+                val refreshed = ManagerUpdateRepository.downloadVerifiedBundle(app, spec.kind, targetKmi = kmi).getOrNull()
+                if (refreshed != null && refreshed.release.versionCode == installedCode) {
+                    cloudBundle = refreshed
+                    log(app, "已按需补齐并验真 $kmi 同源 LKM 与 ksuinit")
+                }
+            }
+        }
+
+        val repackedLkm: File? = kmi.takeIf { it.isNotBlank() }?.let {
+            KsuPackageExtractor.extractRepackedLkmFromKsud(
+                ksudFile = ksud,
+                targetKmi = it,
+                destDir = File(app.filesDir, "cloud-patch-extract/${spec.id}-repacked"),
+            )
+        }
+        val explicitLkm: File? = cloudBundle?.lkmFile?.takeIf { it.isFile }
+            ?: kmi.takeIf { it.isNotBlank() }?.let { extractedCloud?.lkmFilesByKmi?.get(it)?.takeIf(File::isFile) }
+            ?: repackedLkm
+        val explicitKsuinit: File? = cloudBundle?.ksuinitFile?.takeIf { it.isFile }
+            ?: extractedCloud?.ksuinitFile?.takeIf { it.isFile }
+        val hasExplicitComponents = explicitLkm != null && (!needsRemoteInit || explicitKsuinit != null)
+
+        // 若手机已装高版本管理器，但既拿不到已装/解包 ksud，也拿不到同源 LKM+ksuinit，禁止静默降级旧版修补！
+        val isHigherVersionWithoutComponents =
+            installed.status == ManagerInstallStatus.VERSION_NEWER &&
+                located.source == KsudSource.BUNDLED &&
+                !hasExplicitComponents
+        check(!isHigherVersionWithoutComponents) {
+            "已安装高版本 ${installed.installedDisplay}，但未能读取其配套修补组件且本地无匹配版本的验真组件。" +
+                "请先在「更多 → 方案更新」下载匹配版本，或改用内置正式版后重试。"
+        }
+
+        val bundledHostKsud = (bundledKsud as? KsudResolution.Found)?.located?.file
+        val usedExplicitLkm: Boolean
+
         mutable.value = mutable.value.copy(message = "正在修补 init_boot.img", progress = 0.15f, kmi = kmi)
-        var result = patch(app, ksud, src, outDir, kmi)
-        if (!result.ok() && kmi.isNotBlank() && looksLikeKmiFailure(result.output)) {
-            log(app, "ksud 不认这个 KMI，改由它自行判定重试")
-            result = patch(app, ksud, src, outDir, "")
+        var result: ExecResult
+        if (hasExplicitComponents && bundledHostKsud != null && located.source == KsudSource.BUNDLED) {
+            // 显式注入同源新版 LKM + ksuinit，由本应用 nativeLibraryDir/libksud.so（满足 Android 10+ W^X）执行修补
+            log(app, "使用 W^X 安全通道：本应用 libksud.so + 显式同源 LKM(${explicitLkm!!.name})" + (explicitKsuinit?.let { " + ksuinit(${it.name})" } ?: ""))
+            usedExplicitLkm = true
+            result = patch(app, bundledHostKsud, src, outDir, kmi, explicitLkm, explicitKsuinit)
+        } else {
+            var localUsedExplicit = false
+            result = patch(app, ksud, src, outDir, kmi, explicitLkm.takeIf { hasExplicitComponents }, explicitKsuinit.takeIf { hasExplicitComponents })
+            if (result.execDenied && hasExplicitComponents && bundledHostKsud != null && bundledHostKsud != ksud) {
+                log(app, "目标 ksud 触发 W^X/exec 限制，切换本应用 nativeLibraryDir/libksud.so + 显式同源 LKM/ksuinit 修补")
+                localUsedExplicit = true
+                result = patch(app, bundledHostKsud, src, outDir, kmi, explicitLkm, explicitKsuinit)
+            }
+            if (!result.ok() && kmi.isNotBlank() && looksLikeKmiFailure(result.output)) {
+                log(app, "ksud 不认这个 KMI，改由它自行判定重试")
+                result = patch(app, if (localUsedExplicit && bundledHostKsud != null) bundledHostKsud else ksud, src, outDir, "", explicitLkm.takeIf { hasExplicitComponents }, explicitKsuinit.takeIf { hasExplicitComponents })
+            }
+            usedExplicitLkm = localUsedExplicit || hasExplicitComponents
         }
         check(result.ok()) { "ksud 退出码 " + result.code + "；输出：" + result.output.takeLast(300) }
 
@@ -175,17 +293,10 @@ internal object KsuPatchWorker {
         check(target.length() > 0) { "产物为空文件" }
         check(outSha != srcSha) { "产物与源完全一致，补丁没有生效，已停止" }
 
-        writeReport(workspace, id, kmi, src, target, srcSha, outSha, spec, located)
-        val fallbackNote = if (
-            located.source == KsudSource.BUNDLED &&
-            inspectManager(app, spec).status == ManagerInstallStatus.VERSION_NEWER
-        ) {
-            "；未能调用已装高版本组件，已回退内置配套版修补，重启后如提示内核较旧请留意"
-        } else {
-            ""
-        }
+        writeReport(workspace, id, kmi, src, target, srcSha, outSha, spec, located, cloudBundle?.release?.tagName, usedExplicitLkm)
+        val cloudTagNote = cloudBundle?.release?.tagName?.takeIf { usedExplicitLkm }?.let { "，云端同源 $it" }.orEmpty()
         val message = "已完成修补：" + OUT_DIR + "/" + OUT_NAME + "(" + target.length() + " B，" +
-            (if (kmi.isBlank()) "ksud 自选 KMI" else "KMI " + kmi) + fallbackNote + ")。"
+            (if (kmi.isBlank()) "ksud 自选 KMI" else "KMI " + kmi) + cloudTagNote + ")。"
         mutable.value = PatchRun(id, succeeded = true, message = message, progress = 1f, kmi = kmi)
         JournalQueue.enqueue(app) { it.append(message, "KSUpatch_OK") }
     }
@@ -194,15 +305,37 @@ internal object KsuPatchWorker {
         fun ok() = code == 0 && !execDenied
     }
 
-    private fun ksudArgs(ksud: File, src: File, outDir: File, kmi: String): MutableList<String> {
+    private fun ksudArgs(
+        ksud: File,
+        src: File,
+        outDir: File,
+        kmi: String,
+        lkmFile: File? = null,
+        ksuinitFile: File? = null,
+    ): MutableList<String> {
         val argv = mutableListOf(ksud.absolutePath, "boot-patch", "-b", src.absolutePath,
             "-o", outDir.absolutePath, "--partition", PARTITION)
-        if (kmi.isNotBlank()) { argv += "--kmi"; argv += kmi }
+        if (lkmFile != null) {
+            argv += "-m"; argv += lkmFile.absolutePath
+            if (ksuinitFile != null) {
+                argv += "-i"; argv += ksuinitFile.absolutePath
+            }
+        } else if (kmi.isNotBlank()) {
+            argv += "--kmi"; argv += kmi
+        }
         return argv
     }
 
-    private fun patch(app: Context, ksud: File, src: File, outDir: File, kmi: String): ExecResult {
-        val argv = ksudArgs(ksud, src, outDir, kmi)
+    private fun patch(
+        app: Context,
+        ksud: File,
+        src: File,
+        outDir: File,
+        kmi: String,
+        lkmFile: File? = null,
+        ksuinitFile: File? = null,
+    ): ExecResult {
+        val argv = ksudArgs(ksud, src, outDir, kmi, lkmFile, ksuinitFile)
         log(app, "+ " + argv.joinToString(" "))
         var result = exec(argv, 300_000) { line -> if (line.isNotBlank()) log(app, line.trim()) }
         if (result.execDenied) {
@@ -216,13 +349,20 @@ internal object KsuPatchWorker {
         return result
     }
 
-    private fun detectKmi(app: Context, ksud: File): String {
+    private fun detectKmi(app: Context, ksud: File, workspace: File): String {
         val probe = exec(listOf(ksud.absolutePath, "boot-info", "current-kmi"), 20_000) { }
         if (!probe.execDenied) {
             for (line in probe.output.lineSequence()) normalizeKmi(line)?.let { return it }
         }
-        val fromKernel = normalizeKmi(readKernelRelease()) ?: return ""
-        return fromKernel
+        normalizeKmi(readKernelRelease())?.let { return it }
+        val bootImg = File(workspace, "FactoryImage/boot.img")
+        if (bootImg.isFile) {
+            KsuPackageExtractor.detectKmiFromBootImage(bootImg)?.let {
+                log(app, "通过 FactoryImage/boot.img 离线识别到 KMI：$it")
+                return it
+            }
+        }
+        return ""
     }
 
     private fun readKernelRelease(): String? = runCatching {
@@ -277,6 +417,7 @@ internal object KsuPatchWorker {
     private fun writeReport(
         workspace: File, id: String, kmi: String, src: File, out: File,
         srcSha: String, outSha: String, spec: ManagerSpec, located: LocatedKsud,
+        cloudTag: String?, explicitLkm: Boolean,
     ) {
         runCatching {
             val dir = File(workspace, "报告")
@@ -296,9 +437,11 @@ internal object KsuPatchWorker {
                 .put("ksud_sha256", located.sha256)
                 .put("manager_id", spec.id)
                 .put("ksud_source", located.source.name.lowercase())
+                .put("explicit_lkm", explicitLkm)
                 .apply {
                     located.managerPackage?.let { put("manager_package", it) }
                     located.managerVersionCode?.let { put("manager_version_code", it) }
+                    cloudTag?.let { put("cloud_bundle_tag", it) }
                 }
             val target = File(dir, "ksu-patch.json")
             val tmp = File(dir, ".ksu-patch.tmp")

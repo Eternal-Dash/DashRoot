@@ -4,185 +4,233 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeviceDetectionTest {
-    private fun fields(model: String? = "TB322FC", display: String? = "TB322FC_CN_OPEN_USER_Q00041.1_W_ZUXOS_1.5.10.259_ST_260611", android: String? = "16") =
-        DeviceBuildFields("LENOVO", model, display, null, null, android)
+    private fun fields(
+        model: String? = "TB322FC",
+        display: String? = "TB322FC_CN_OPEN_USER_Q00041.1_W_ZUXOS_1.5.10.259_ST_260611",
+        android: String? = "16",
+    ) = DeviceBuildFields("LENOVO", model, display, null, null, android)
 
-    @Test fun plannedModelsAndVersionsMatchWithoutClaimingRealRoot() {
+    @Test fun plannedModelsAndAnySystemVersionMatchAfterRemovingVersionGate() {
         val a = detectDevice(fields())
         assertTrue(a.matchesPlannedRange)
         assertEquals("拯救者 Y700 四代", a.name)
         assertEquals("ZUXOS 1.5.10.259", a.system)
-        val b = detectDevice(fields(display = "ZUXOS_1.5.10.358_ST"))
-        assertTrue(b.matchesPlannedRange)
+
+        // Android 17 (ZUXOS 2.5.10.031) 与任意更高版本均不再被版本号白名单拦截
+        val a17 = detectDevice(
+            fields(display = "ZUXOS_2.5.10.031_ST", android = "17").copy(
+                kernelRelease = "6.6.139-android15-8-g5d4cdf2ffe45-ab16023396-4k",
+            ),
+        )
+        assertTrue(a17.matchesPlannedRange)
+        assertEquals("ZUXOS 2.5.10.031", a17.system)
+
+        // 未知新内核不再在首页入口硬性拦下
+        val customKernel = detectDevice(
+            fields(display = "ZUXOS_1.5.10.359_ST").copy(kernelRelease = "6.6.150-android17-0-gdeadbeef-4k"),
+        )
+        assertTrue(customKernel.matchesPlannedRange)
     }
 
-    @Test fun otherY700ModelsAreNotConfusedWithTheFourthGeneration() {
+    @Test fun portedRomsOnTb322fcHardwareAreRecognizedWithoutZuxosVersion() {
+        // 移植 ROM 修改了 Build.MODEL 与 Build.DISPLAY，但底层 vendorDevice 仍保留 TB322FC
+        val ported = detectDevice(
+            DeviceBuildFields(
+                manufacturer = "Xiaomi",
+                model = "24072RP89C",
+                display = "HyperOS_Port_2.0.100",
+                incremental = "V2.0.100",
+                fingerprint = "Port/demo/demo:16/AQ3A/12345:user/release-keys",
+                androidRelease = "16",
+                kernelRelease = "6.6.118-android15-8-g350f378eb496-ab14943902-4k",
+                device = "demo",
+                vendorDevice = "TB322FC",
+            ),
+        )
+        assertTrue(ported.matchesPlannedRange)
+        assertEquals("拯救者 Y700 四代", ported.name)
+        assertTrue(ported.system.contains("Android 16"))
+
+        // 保持 TB322FC 型号但刷了非 ZUXOS 第三方系统同样放行
+        val lineage = detectDevice(fields(display = "Lineage_23.0"))
+        assertTrue(lineage.matchesPlannedRange)
+        assertTrue(lineage.system.contains("Android 16"))
+    }
+
+    @Test fun targetRatioAcceptsEitherOrientationAndRejectsPhoneOrInvalidDimensions() {
+        assertTrue(isTargetY700Gen4ScreenRatio(3040, 1904))
+        assertTrue(isTargetY700Gen4ScreenRatio(1904, 3040))
+        assertTrue(isTargetY700Gen4ScreenRatio(1600, 1000))
+        assertFalse(isTargetY700Gen4ScreenRatio(1920, 1080))
+        assertFalse(isTargetY700Gen4ScreenRatio(1080, 2400))
+        assertFalse(isTargetY700Gen4ScreenRatio(null, 1904))
+        assertFalse(isTargetY700Gen4ScreenRatio(3040, null))
+        assertFalse(isTargetY700Gen4ScreenRatio(0, 1904))
+        assertFalse(isTargetY700Gen4ScreenRatio(-3040, -1904))
+    }
+
+    @Test fun targetScreenAcceptsPixelToleranceAndRatioBoundariesInEitherOrientation() {
+        for ((longSide, shortSide) in listOf(
+            2940 to 1904, 3140 to 1904, 3040 to 1804, 3040 to 2004,
+            // 同时偏移的两个角超出了比例区间，只能由物理像素容差命中。
+            2940 to 2004, 3140 to 1804, 1500 to 1000, 1700 to 1000,
+        )) {
+            assertTrue("${longSide}x$shortSide", isTargetY700Gen4ScreenRatio(longSide, shortSide))
+            assertTrue("${shortSide}x$longSide", isTargetY700Gen4ScreenRatio(shortSide, longSide))
+        }
+    }
+
+    @Test fun targetScreenRejectsUnrelatedRatiosAndDimensionsOutsideBothTolerances() {
+        for ((longSide, shortSide) in listOf(
+            1920 to 1080, 2340 to 1080, 2400 to 1080, 2048 to 1536,
+            1499 to 1000, 1701 to 1000, 2939 to 2004, 3140 to 1803,
+        )) {
+            assertFalse("${longSide}x$shortSide", isTargetY700Gen4ScreenRatio(longSide, shortSide))
+            assertFalse("${shortSide}x$longSide", isTargetY700Gen4ScreenRatio(shortSide, longSide))
+        }
+    }
+
+    @Test fun targetKernelAcceptsRegisteredAndCustomBuildsWithinTheSameFamily() {
+        assertTrue(SUPPORTED_KERNEL_RELEASES.all(::isTargetY700Gen4Kernel))
+        assertTrue(isTargetY700Gen4Kernel("6.6.150-ANDROID15-8-custom"))
+        for (other in listOf(null, "", "6.6.139-android150", "6.6.139-android16", "6.1.139-android15")) {
+            assertFalse(isTargetY700Gen4Kernel(other))
+        }
+    }
+
+    @Test fun portedRomNeedsBothHintsAndNeverChangesHardwareSupport() {
+        val port = fields(model = "OtherTablet", display = "Port").copy(
+            device = "demo", vendorDevice = "demo", vendorModel = "OtherTablet",
+            screenWidthPx = 3040, screenHeightPx = 1904,
+            kernelRelease = "6.6.139-android15-8-custom",
+        )
+        val suspected = detectDevice(port)
+        assertTrue(suspected.screenRatioMatchesTarget)
+        assertTrue(suspected.kernelMatchesTarget)
+        assertTrue(suspected.suspectedPortedTarget)
+        assertEquals(DeviceSupport.OUTSIDE_PLANNED_RANGE, suspected.support)
+        assertFalse(detectDevice(port.copy(kernelRelease = null)).suspectedPortedTarget)
+        assertFalse(detectDevice(port.copy(screenWidthPx = 1080)).suspectedPortedTarget)
+
+        val identified = detectDevice(port.copy(vendorDevice = "TB322FC"))
+        assertTrue(identified.matchesPlannedRange)
+        assertFalse(identified.suspectedPortedTarget)
+    }
+
+    @Test fun otherY700ModelsAreStillRejectedAsUnsupportedHardware() {
         val detected = detectDevice(fields(model = "TB320FC"))
         assertEquals("LENOVO TB320FC", detected.name)
         assertEquals(DeviceSupport.OUTSIDE_PLANNED_RANGE, detected.support)
     }
 
-    @Test fun missingAndConflictingIdentifiersDoNotPass() {
+    @Test fun missingHardwareIdentifiersStayUndetermined() {
         val missing = detectDevice(fields(model = "unknown", display = null, android = null))
         assertEquals("未检测到", missing.name)
         assertEquals("未检测到", missing.system)
         assertEquals(DeviceSupport.UNDETERMINED, missing.support)
-        val conflict = detectDevice(fields().copy(incremental = "ZUXOS_1.5.10.358"))
-        assertEquals(DeviceSupport.UNDETERMINED, conflict.support)
-    }
-
-    @Test fun similarVersionsAndOtherOperatingSystemsDoNotPass() {
-        assertFalse(detectDevice(fields(display = "ZUXOS_1.5.10.2599_ST")).matchesPlannedRange)
-        val otherZuxos = detectDevice(fields(display = "ZUXOS_1.6.1.108_ST"))
-        assertEquals("ZUXOS 1.6.1.108", otherZuxos.system)
-        assertEquals(DeviceSupport.OUTSIDE_PLANNED_RANGE, otherZuxos.support)
-        val custom = detectDevice(fields(display = "Lineage_1.5.10.259"))
-        assertEquals("Android 16", custom.system)
-        assertFalse(custom.matchesPlannedRange)
     }
 
     @Test fun detectsVersionFromAnAssociatedFingerprint() {
-        val result = detectDevice(fields(display = "unknown").copy(fingerprint = "Lenovo/TB322FC_PRC/TB322FC:16/id/ZUXOS_1.5.10.259_260611_PRC:user/release-keys"))
+        val result = detectDevice(
+            fields(display = "unknown").copy(
+                fingerprint = "Lenovo/TB322FC_PRC/TB322FC:16/id/ZUXOS_1.5.10.259_260611_PRC:user/release-keys",
+            ),
+        )
         assertTrue(result.matchesPlannedRange)
+        assertEquals("1.5.10.259", result.zuxosVersion)
     }
 
-    @Test fun kernelReleaseMatchUnlocks004To358AndKeepsAndroid15AndOutOfRangeGated() {
-        val k89 = "6.6.89-android15-8-g14220ae4ce65-ab13680582-4k"
-        val k102 = "6.6.102-android15-8-g06bc416365ef-ab14559830-4k"
-        val k118 = "6.6.118-android15-8-g350f378eb496-ab14943902-4k"
-
-        // 早期 Android 16（1.5.10.004 ~ 1.5.10.182）命中受支持内核的版本放行
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.004_ST").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.017_ST").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.063_ST").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.086_ST").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.096_ST").copy(kernelRelease = k102)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.112_ST").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.117_ST").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.138_ST").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.182_ST").copy(kernelRelease = k102)).matchesPlannedRange)
-
-        // 后期 Android 16（1.5.10.183 ~ 1.5.10.358）继续放行
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.183_ST").copy(kernelRelease = k102)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.229_ST").copy(kernelRelease = k118)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.259_ST").copy(kernelRelease = k118)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.358_ST").copy(kernelRelease = k118)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.5.10.183_ST")).matchesPlannedRange)
-
-        // 低于下限（< 004）与超出上限（> 358）均拦下
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.5.10.003_ST").copy(kernelRelease = k89)).support,
-        )
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.5.10.359_ST").copy(kernelRelease = k118)).support,
-        )
-
-        // Android 15 的 ZUXOS 1.1.10.043 ~ 1.1.11.263（命中 6.6.56 / 6.6.89 核）放行
-        val k56 = "6.6.56-android15-8-g38447e018c92-ab12829524-4k"
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.10.043_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.043_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.044_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.073_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.076_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.120_ST", android = "15").copy(kernelRelease = k56)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.187_ST", android = "15").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.188_ST", android = "15").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.202_ST", android = "15").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(detectDevice(fields(display = "ZUXOS_1.1.11.263_ST", android = "15").copy(kernelRelease = k89)).matchesPlannedRange)
-        assertTrue(
-            detectDevice(
-                fields(display = "unknown", android = "15").copy(
-                    fingerprint = "Lenovo/TB322FC_PRC/TB322FC:15/AQ3A.250129.001/ZUXOS_1.1.10.043_250501_PRC:user/release-keys",
-                    kernelRelease = k56,
-                )
-            ).matchesPlannedRange
-        )
-        assertTrue(
-            detectDevice(
-                fields(display = "unknown", android = "15").copy(
-                    fingerprint = "Lenovo/TB322FC_PRC/TB322FC:15/AQ3A.250129.001/ZUXOS_1.1.11.202_250919_PRC:user/release-keys",
-                    kernelRelease = k89,
-                )
-            ).matchesPlannedRange
-        )
-
-        // 低于下限（1.1.10.042 / 1.1.09.999）、超出上限（1.1.11.264 / 1.1.12.001）、1.5.02.153 以及未知旧核均不放行
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.1.10.042_ST", android = "15").copy(kernelRelease = k56)).support,
-        )
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.1.09.999_ST", android = "15").copy(kernelRelease = k56)).support,
-        )
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.1.11.264_ST", android = "15").copy(kernelRelease = k89)).support,
-        )
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.1.12.001_ST", android = "15").copy(kernelRelease = k89)).support,
-        )
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(
-                fields(display = "ZUXOS_1.1.10.043_ST", android = "15").copy(
-                    kernelRelease = "6.6.55-android15-8-g000000000000-ab00000000-4k"
-                )
-            ).support,
-        )
-        assertEquals(
-            DeviceSupport.OUTSIDE_PLANNED_RANGE,
-            detectDevice(fields(display = "ZUXOS_1.5.02.153_ST", android = "15").copy(kernelRelease = k89)).support,
-        )
-
-        // 未知新内核即使版本号在 004~358 范围内也必须拦下
-        val mismatchedKernel = detectDevice(
-            fields(display = "ZUXOS_1.5.10.358_ST").copy(kernelRelease = "6.6.120-android15-8-g000000000000-ab99999999-4k")
-        )
-        assertEquals(DeviceSupport.OUTSIDE_PLANNED_RANGE, mismatchedKernel.support)
+    @Test fun portedTargetApprovalKeyIsOrientationInvariantAndBindsHardware() {
+        val portrait = PortedTargetApprovalStore.buildApprovalKey("OPD2413", "OP615EL1", "sun", 1904, 3040)
+        val landscape = PortedTargetApprovalStore.buildApprovalKey("OPD2413", "OP615EL1", "sun", 3040, 1904)
+        val otherModel = PortedTargetApprovalStore.buildApprovalKey("TB320FC", "OP615EL1", "sun", 1904, 3040)
+        assertEquals(portrait, landscape)
+        assertEquals("OPD2413|OP615EL1|sun|1904x3040", portrait)
+        assertNotEquals(portrait, otherModel)
     }
 
-    @Test fun singleStageEligibilityIsStrictlyBelow183OnAndroid16() {
-        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.004", "16"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.017", "16"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.096", "16"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.138", "16"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.5.10.182", "16"))
+    @Test fun confirmedPortedTargetDefaultsFalseAndSwitchesSupportCleanly() {
+        val c16 = detectDevice(
+            DeviceBuildFields(
+                manufacturer = "OPPO",
+                model = "OPD2413",
+                display = "OPD2413_16.0.0.1",
+                incremental = "16.0.0.1",
+                fingerprint = "OPPO/OPD2413/OP615EL1:16/BP2A/123:user/release-keys",
+                androidRelease = "16",
+                kernelRelease = "6.6.89-android15-8-g14220ae4ce65-ab13680582-4k",
+                device = "OP615EL1",
+                board = "sun",
+                screenWidthPx = 1904,
+                screenHeightPx = 3040,
+            ),
+        )
+        assertFalse(c16.matchesPlannedRange)
+        assertTrue(c16.suspectedPortedTarget)
+        assertFalse(c16.confirmedPortedTarget)
 
-        // Android 15 1.1.10.043 ~ 1.1.11.263 具备单阶段直通资格
-        assertTrue(isSingleStageEligibleZuxosVersion("1.1.10.043", "15"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.044", "15"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.073", "15"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.120", "15"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.188", "15"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.202", "15"))
-        assertTrue(isSingleStageEligibleZuxosVersion("1.1.11.263", "15"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.1.10.042", "15"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.1.11.264", "15"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.1.10.043", "16"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.1.10.043", null))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.1.11.202", "16"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.1.11.202", null))
+        val approved = c16.copy(
+            name = "拯救者 Y700 四代",
+            support = DeviceSupport.IN_PLANNED_RANGE,
+            suspectedPortedTarget = false,
+            confirmedPortedTarget = true,
+        )
+        assertTrue(approved.matchesPlannedRange)
+        assertTrue(approved.confirmedPortedTarget)
+        assertFalse(approved.suspectedPortedTarget)
+    }
 
-        // 183 及以上一律不可进入单阶段直通，防止正常双流程或已重签高版本被误拐
-        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.183", "16"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.229", "16"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.259", "16"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.358", "16"))
+    @Test fun portedRomStartupRe98260GateAllowsMatchedAndBlocksUnmatched() {
+        val hyperOs4 = DeviceBuildFields(
+            manufacturer = "Xiaomi",
+            model = "25091RP04C",
+            display = "OS4.0.4.0.XPYCNXM",
+            incremental = "OS4.0.4.0.XPYCNXM",
+            fingerprint = "Xiaomi/piano/piano:17/CP2A.260605.016/OS4.0.4.0.XPYCNXM:user/release-keys",
+            androidRelease = "17",
+            kernelRelease = "6.6.118-android15-8-g350f378eb496-ab14943902-4k",
+            device = "piano",
+            board = "sun",
+            screenWidthPx = 1904,
+            screenHeightPx = 3040,
+            hasRe98260Profile = true,
+        )
+        val matched = detectDevice(hyperOs4)
+        assertTrue(matched.suspectedPortedTarget)
+        assertTrue(matched.hasRe98260Profile)
+        assertFalse(matched.unmatchedPortedRom)
+        assertTrue(SessionProfileCatalog.isPortedTargetDevice(matched))
 
-        // 低于下限、非 Android 16、缺失 Android 16 标识或异常版本一律拒绝（fail-closed）
-        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.003", "16"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.138", "15"))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.138", null))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.5.10.138", ""))
-        assertFalse(isSingleStageEligibleZuxosVersion("1.5.02.153", "15"))
-        assertFalse(isSingleStageEligibleZuxosVersion(null, "16"))
-        assertFalse(isSingleStageEligibleZuxosVersion("", "16"))
-        assertFalse(isSingleStageEligibleZuxosVersion("未检测到", "16"))
-        assertFalse(isSupportedZuxosVersion("1.5.10.138", null))
-        assertTrue(isSupportedZuxosVersion(" 1.5.10.138 ", " 16 "))
+        // 缺少对应 Re98260 Profile 但屏幕尺寸符合特征 → 视为不匹配机型并置 unmatchedPortedRom = true
+        val unmatched = detectDevice(hyperOs4.copy(hasRe98260Profile = false))
+        assertEquals(DeviceSupport.OUTSIDE_PLANNED_RANGE, unmatched.support)
+        assertFalse(unmatched.suspectedPortedTarget)
+        assertFalse(unmatched.hasRe98260Profile)
+        assertTrue(unmatched.unmatchedPortedRom)
+        assertTrue(SessionProfileCatalog.isPortedTargetDevice(unmatched))
+
+        // 即使底层保留了 TB322FC 标识，只要是非 ZUXOS 移植包且缺少 Re98260 Profile，也必须拦下
+        val tb322NonZuxosUnmatched = detectDevice(
+            fields(display = "Lineage_23.0").copy(
+                screenWidthPx = 1904,
+                screenHeightPx = 3040,
+                hasRe98260Profile = false,
+            ),
+        )
+        assertEquals(DeviceSupport.OUTSIDE_PLANNED_RANGE, tb322NonZuxosUnmatched.support)
+        assertTrue(tb322NonZuxosUnmatched.unmatchedPortedRom)
+        assertTrue(SessionProfileCatalog.isPortedTargetDevice(tb322NonZuxosUnmatched))
+
+        // 原厂 ZUXOS 即使没有 Re98260 Profile，仍走原厂路线不受影响
+        val stockZuxos = detectDevice(
+            fields().copy(
+                screenWidthPx = 1904,
+                screenHeightPx = 3040,
+                hasRe98260Profile = false,
+            ),
+        )
+        assertTrue(stockZuxos.matchesPlannedRange)
+        assertFalse(stockZuxos.unmatchedPortedRom)
+        assertFalse(SessionProfileCatalog.isPortedTargetDevice(stockZuxos))
     }
 }

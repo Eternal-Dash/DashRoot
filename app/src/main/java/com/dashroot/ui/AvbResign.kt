@@ -62,13 +62,15 @@ internal object AvbResign {
         val rollback: Long,
         val flags: Int,
         val rollbackIndexLocation: Int = 0,
+        val requiredMinor: Int = 0,
     ) {
         companion object {
             fun parse(b: ByteArray): Hdr {
                 require(b.size >= 256 && b[0] == 'A'.code.toByte() && b[1] == 'V'.code.toByte() &&
                     b[2] == 'B'.code.toByte() && b[3] == '0'.code.toByte()) { "不是 AVB0 头" }
                 val bb = ByteBuffer.wrap(b, 0, 256).order(BE)
-                bb.position(12)
+                bb.position(8)
+                val requiredMinor = bb.int
                 val authSize = bb.long.toInt()
                 val auxSize = bb.long.toInt()
                 val algo = bb.int
@@ -86,7 +88,7 @@ internal object AvbResign {
                 val flags = bb.int
                 val rollbackLoc = bb.int
                 return Hdr(authSize, auxSize, algo, hashOff, hashSize, sigOff, sigSize,
-                    pkOff, pkSize, descOff, descSize, rollback, flags, rollbackLoc)
+                    pkOff, pkSize, descOff, descSize, rollback, flags, rollbackLoc, requiredMinor)
             }
         }
     }

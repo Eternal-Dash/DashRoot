@@ -27,9 +27,15 @@ internal object RootAttemptEpoch {
         -1
     }
 
-    /** 记录一次失败；只记录值得重启的失败，避免管理器问题也把用户挡在重启页。 */
-    fun recordFailure(context: Context, failure: SessionFailure, message: String) {
-        if (!rebootWorthy(failure)) return
+    /** 记录一次失败；默认只记录值得重启的失败，扩展后端也可通过 [forceRequireReboot] 显式锁定重启门禁。 */
+    fun recordFailure(
+        context: Context,
+        failure: SessionFailure,
+        message: String,
+        forceRequireReboot: Boolean = false,
+    ) {
+        if (DebugBypassPrefs.isEnabled(context)) return
+        if (!forceRequireReboot && !rebootWorthy(failure)) return
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY_FAILED_BOOT_COUNT, bootCount(context))
             .putString(KEY_FAILURE, message.take(300))
@@ -37,8 +43,9 @@ internal object RootAttemptEpoch {
             .commit()
     }
 
-    /** 同一次开机内已失败过 → 必须先重启。 */
+    /** 同一次开机内已失败过 → 必须先重启（调试模式开启时放行）。 */
     fun needsReboot(context: Context): Boolean {
+        if (DebugBypassPrefs.isEnabled(context)) return false
         val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val lastFailed = preferences.getInt(KEY_FAILED_BOOT_COUNT, -1)
         val blocked = needsReboot(lastFailed, bootCount(context))

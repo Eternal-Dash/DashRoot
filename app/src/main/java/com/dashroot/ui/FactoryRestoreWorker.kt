@@ -21,7 +21,7 @@ internal data class RestoreRun(
 )
 
 /**
- * 一键恢复原厂：把 TempFiles/FactoryImage 里的六个镜像写回当前运行槽的分区。
+ * 一键还原：把 TempFiles/FactoryImage 里的六个镜像写回当前运行槽的分区（还原至流程开始前的镜像状态）。
  *
  * 约束：
  *   - 目标槽 = 本次运行槽（A 刷 A、B 刷 B），不切槽、不碰另一槽；
@@ -42,18 +42,18 @@ internal object FactoryRestoreWorker {
 
     @Synchronized
     fun start(context: Context) {
-        check(!mutable.value.running) { "上一轮恢复仍在进行" }
+        check(!mutable.value.running) { "上一轮还原仍在进行" }
         val app = context.applicationContext
-        mutable.value = RestoreRun(running = true, message = "正在准备恢复", progress = 0f)
+        mutable.value = RestoreRun(running = true, message = "正在准备还原", progress = 0f)
         job = scope.launch {
             try {
                 run(app)
             } catch (cancelled: CancellationException) {
-                mutable.value = RestoreRun(message = "恢复已停止。")
-                JournalQueue.enqueue(app) { it.append("用户停止了原厂恢复。", "RESTORE_STOP") }
+                mutable.value = RestoreRun(message = "还原已停止。")
+                JournalQueue.enqueue(app) { it.append("用户停止了一键还原。", "RESTORE_STOP") }
                 throw cancelled
             } catch (failure: Exception) {
-                val message = "恢复失败：" + (failure.message ?: "未知原因")
+                val message = "还原失败：" + (failure.message ?: "未知原因")
                 mutable.value = RestoreRun(message = message)
                 JournalQueue.enqueue(app) { it.append(message, "RESTORE_FAILED") }
             }
@@ -119,7 +119,7 @@ internal object FactoryRestoreWorker {
             step++
         }
 
-        val message = "已把 FactoryImage 的六个镜像写回 " + slot.label + " 槽；每个分区都做了备份与读回校验。"
+        val message = "已将流程前镜像写回 " + slot.label + " 槽，并完成备份与读回校验。"
         mutable.value = RestoreRun(succeeded = true, message = message, progress = 1f)
         JournalQueue.enqueue(app) { it.append(message, "RESTORE_OK") }
     }

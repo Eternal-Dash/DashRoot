@@ -37,29 +37,59 @@ internal object FinalProductCheck {
 
     /** 文件名 → 分区节点后缀规则（节点名 = 分区名 + 槽后缀）。 */
     val FILES = listOf("init_boot.img", "vbmeta.img")
-    /** 开启 KPM 时的三分区写入顺序：先独立链式 boot，再紧邻成对写入 init_boot 与 vbmeta。 */
+    /** 开启 KPM 时的三分区写入顺序：先独立链式 boot，再紧邻成对写入 init_boot 与父 vbmeta。 */
     val FILES_WITH_KPM = listOf("boot.img", "init_boot.img", "vbmeta.img")
 
-    fun filesFor(kpmEnabled: Boolean): List<String> = if (kpmEnabled) FILES_WITH_KPM else FILES
+    fun parentVbmetaFileName(parentPartition: String): String = when (parentPartition) {
+        "vbmeta_system" -> "vbmeta_system.img"
+        "vbmeta", "" -> "vbmeta.img"
+        else -> error("不支持的父 vbmeta 分区名：$parentPartition")
+    }
+
+    fun filesFor(kpmEnabled: Boolean, parentPartition: String = "vbmeta"): List<String> {
+        val parentFile = parentVbmetaFileName(parentPartition)
+        return if (kpmEnabled) listOf("boot.img", "init_boot.img", parentFile)
+        else listOf("init_boot.img", parentFile)
+    }
+
+    /** 根据 final-product.json 与 FinalProduct 目录实际文件动态确定父校验分区（互斥防混刷）。 */
+    fun resolveParentVbmetaPartition(sourceDir: File, reportFile: File? = null): String {
+        val fromReport = reportFile?.takeIf { it.isFile }?.let { file ->
+            runCatching { JSONObject(file.readText(Charsets.UTF_8)).optString("parent_vbmeta_partition").trim() }
+                .getOrNull()
+        }.orEmpty()
+        val hasMain = File(sourceDir, "vbmeta.img").isFile
+        val hasSys = File(sourceDir, "vbmeta_system.img").isFile
+        check(!(hasMain && hasSys)) {
+            "FinalProduct 同时存在 vbmeta.img 与 vbmeta_system.img，存在混刷风险，请重新执行非链式重签。"
+        }
+        return when {
+            fromReport == "vbmeta_system" -> "vbmeta_system"
+            fromReport == "vbmeta" -> "vbmeta"
+            hasSys -> "vbmeta_system"
+            else -> "vbmeta"
+        }
+    }
 
     fun node(fileName: String, suffix: String): String =
         "/dev/block/by-name/" + fileName.removeSuffix(".img") + suffix
 
     /**
-     * 交叉校验：vbmeta 必须由预期 testkey 签名，且其中 init_boot 的哈希描述符
-     * 必须与这块 init_boot 的实际内容一致——否则写进去就是一对对不上的镜像。
-     * 返回 init_boot 被描述的数据长度。
+     * 交叉校验：父校验镜像（`vbmeta.img` 或 `vbmeta_system.img`）必须由预期 testkey 签名，
+     * 且其中 `init_boot` 的哈希描述符必须与这块 `init_boot` 的实际内容一致（兼容有尾部与 A17 无尾部）。
+     * 返回 `init_boot` 被描述的数据长度。
      */
     fun verifyPair(vbmeta: File, initBoot: File, expectedKeySha1: String): Long {
+        val label = vbmeta.name
         val info = AvbResign.inspect(vbmeta)
-        check(info.avb) { "vbmeta.img 不是 AVB 镜像" }
-        check(info.signed) { "vbmeta.img 未签名，写入后无法通过校验" }
+        check(info.avb) { "$label 不是 AVB 镜像" }
+        check(info.signed) { "$label 未签名，写入后无法通过校验" }
         check(info.keySha1.equals(expectedKeySha1, ignoreCase = true)) {
-            "vbmeta.img 的公钥不是本轮 testkey(" + info.keySha1.take(16) + ")，已停止。"
+            "$label 的公钥不是本轮 testkey(${info.keySha1.take(16)})，已停止。"
         }
-        check(AvbResign.verify(vbmeta)) { "vbmeta.img 签名自检未通过，已停止。" }
+        check(AvbResign.verify(vbmeta)) { "$label 签名自检未通过，已停止。" }
         val desc = AvbTool.descriptors(vbmeta).firstOrNull { it.tag == 2 && it.partitionName == "init_boot" }
-            ?: error("vbmeta.img 里没有 init_boot 的哈希描述符，两个产物不成对")
+            ?: error("$label 里没有 init_boot 的哈希描述符，两个产物不成对")
         val size = desc.imageSize
         check(size > 0 && size <= initBoot.length()) { "init_boot 的描述长度超出文件" }
         val md = MessageDigest.getInstance("SHA-256")
@@ -75,7 +105,7 @@ internal object FinalProductCheck {
             }
         }
         check(MessageDigest.isEqual(md.digest(), desc.digest)) {
-            "vbmeta.img 里 init_boot 的摘要与 init_boot.img 内容不一致，已停止。"
+            "$label 里 init_boot 的摘要与 init_boot.img 内容不一致，已停止。"
         }
         return size
     }
@@ -153,14 +183,11 @@ internal object FinalWriteWorker {
         check(source.isDirectory) { "FinalProduct 目录不存在，请先完成非链式重签。" }
         val slot = readRunningSlot().slot ?: error("无法确认当前运行槽，已停止")
         val suffix = slot.suffix
-        if (expectedRoute == BuildRoute.SINGLE_STAGE_AOSP) {
-            val detected = readDeviceFacts()
-            check(BuildRoutePolicy.isVersionEligible(detected.zuxosVersion, android.os.Build.VERSION.RELEASE)) {
-                "单阶段直通写入要求系统版本为 Android 15(ZUXOS 1.1.10.043 ~ 1.1.11.263)或 Android 16(ZUXOS 1.5.10.004 ~ 1.5.10.182)，当前系统(${detected.system})未通过单阶段版本检查，已停止。"
-            }
-        }
 
-        val targetFiles = FinalProductCheck.filesFor(kpmEnabled)
+        val reportFile = File(File(workspace, "报告"), "final-product.json")
+        val parentPartition = FinalProductCheck.resolveParentVbmetaPartition(source, reportFile)
+        val parentFileName = FinalProductCheck.parentVbmetaFileName(parentPartition)
+        val targetFiles = FinalProductCheck.filesFor(kpmEnabled, parentPartition)
         // 跳过 KPM 模式下若目录偶然残留旧 boot.img，不将其视作陌生文件阻塞旧路径，且绝不纳入写入计划。
         val allowedNames = if (kpmEnabled) targetFiles else (targetFiles + "boot.img")
         val extra = source.listFiles()?.map { it.name }?.filter { it !in allowedNames && !it.startsWith(".") }
@@ -168,46 +195,60 @@ internal object FinalWriteWorker {
         check(extra.isEmpty()) { "FinalProduct 里有不属于本阶段的文件：" + extra.joinToString("、") + "，整组不写。" }
         val files = targetFiles.map { name ->
             val file = File(source, name)
-            check(file.isFile && file.length() > 0) { "FinalProduct 缺少 " + name }
+            check(file.isFile && file.length() > 0) { "FinalProduct 缺少 $name" }
             file
         }
-        log(app, "目标槽：" + slot.label + "(" + suffix + ")，本轮要写：" + files.joinToString("、") { it.name })
+        log(app, "目标槽：${slot.label}($suffix)，父校验分区：$parentPartition，本轮要写：${files.joinToString("、") { it.name }}")
 
         val key = app.assets.open("testkey_rsa4096.pk8").use { AvbResign.loadKey(it) }
         val keyBlob = AvbResign.pubBlob(key)
         val expectedKey = AvbResign.sha1Hex(keyBlob)
-        val vbmeta = files.first { it.name == "vbmeta.img" }
+        val parentVbmeta = files.first { it.name == parentFileName }
         val initBoot = files.first { it.name == "init_boot.img" }
-        val described = FinalProductCheck.verifyPair(vbmeta, initBoot, expectedKey)
-        log(app, "成对校验通过：vbmeta 由 testkey 签名，init_boot 描述长度 " + described + " B")
+        val described = FinalProductCheck.verifyPair(parentVbmeta, initBoot, expectedKey)
+        log(app, "成对校验通过：$parentFileName 由 testkey 签名，init_boot 描述长度 $described B")
 
+        val initBootHasFooter = AvbTool.readFooter(initBoot) != null
         // 核对 final-product.json 清单：防止把旧版本或上一轮遗留在 FinalProduct 的镜像误写入分区。
         val plan = files.map { file ->
             val node = FinalProductCheck.node(file.name, suffix)
-            val capacity = SuShell.run("blockdev --getsize64 " + node).trim().toLongOrNull()
-                ?: error(file.name + " 对应的分区不可读(" + node + ")")
-            if (file.name == "init_boot.img" || file.name == "boot.img") {
-                // boot / init_boot 带 AVBf footer（必须严格落在物理分区最后 64 字节），要求与分区等长。
+            val capacity = SuShell.run("blockdev --getsize64 $node").trim().toLongOrNull()
+                ?: error("${file.name} 对应的分区不可读($node)")
+            if (file.name == "boot.img" || (file.name == "init_boot.img" && initBootHasFooter)) {
+                // 带 AVBf footer（必须严格落在物理分区最后 64 字节），要求与分区等长。
                 check(file.length() == capacity) {
                     "${file.name} 长度(${file.length()} B)与分区容量($capacity B)不一致，AVB 尾部位置将错位，已停止。"
                 }
             } else {
                 check(file.length() <= capacity) {
-                    file.name + " 的 " + file.length() + " B 超过分区 " + capacity + " B"
+                    "${file.name} 的 ${file.length()} B 超过分区 $capacity B"
                 }
             }
             Entry(file, node, file.length(), capacity, sha256Of(file))
         }
         if (kpmEnabled) {
             val bootEntry = plan.first { it.file.name == "boot.img" }
+            // CHAIN(boot) 始终在顶层 vbmeta.img 中；若本轮写的是 vbmeta_system.img，则用对应路径的顶层 vbmeta.img 核验
+            val bootParentVbmeta = if (parentPartition == "vbmeta") {
+                parentVbmeta
+            } else {
+                val topRel = if (expectedRoute == BuildRoute.SINGLE_STAGE_AOSP) {
+                    FinalProductWorker.SRC_FACTORY_VBMETA
+                } else {
+                    FinalProductWorker.SRC_VBMETA
+                }
+                File(workspace, topRel).also {
+                    check(it.isFile && it.length() > 0L) { "缺少顶层 $topRel，无法核验 KPM CHAIN(boot)。" }
+                }
+            }
             val chainRes = AvbTool.verifyChainedPartition(
-                parentVbmeta = vbmeta,
+                parentVbmeta = bootParentVbmeta,
                 childImage = bootEntry.file,
                 partitionName = "boot",
                 expectedPublicKey = keyBlob,
                 expectedPartitionSize = bootEntry.capacity,
             )
-            log(app, "KPM 链式写前验收通过：boot(${chainRes.imageSize} B，${chainRes.algorithm}，rollback=${chainRes.rollbackIndex}) 与 vbmeta CHAIN(boot) 完全匹配")
+            log(app, "KPM 链式写前验收通过：boot(${chainRes.imageSize} B，${chainRes.algorithm}，rollback=${chainRes.rollbackIndex}) 与顶层 vbmeta CHAIN(boot) 完全匹配")
         }
         verifyFinalManifest(workspace, plan, expectedFinalTaskId, expectedRoute, selectedManager, kpmEnabled)
         mutable.value = mutable.value.copy(message = "整组核对通过，开始整组备份", progress = 0.05f)

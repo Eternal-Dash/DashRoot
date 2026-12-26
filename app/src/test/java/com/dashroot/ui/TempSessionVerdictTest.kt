@@ -77,7 +77,7 @@ class TempSessionVerdictTest {
     }
 
     @Test
-    fun alreadyRootReportedByExploitSucceedsOnCleanExit() {
+    fun alreadyRootReportedByExploitMustBlockProceeding() {
         val eval = TempSessionEvaluator.evaluate(
             transcript = "KernelSU already has root; skipping exploit\n",
             scriptLog = "",
@@ -85,10 +85,20 @@ class TempSessionVerdictTest {
             stopRequested = false,
         )
         assertTrue(eval.alreadyRoot)
-        assertTrue(eval.confirmed)
-        assertTrue(eval.message.contains("已有 Root"))
+        assertFalse(eval.succeeded)
+        assertFalse(eval.confirmed)
+        assertTrue(eval.message.contains("更多"))
 
-        // 若进程异常被杀（137），即便打印过已有 root 也保守不放行
+        val scriptAlreadyLoaded = TempSessionEvaluator.evaluate(
+            transcript = "child is root\n",
+            scriptLog = "kernelsu already loaded\n",
+            exit = 0,
+            stopRequested = false,
+        )
+        assertTrue(scriptAlreadyLoaded.alreadyRoot)
+        assertFalse(scriptAlreadyLoaded.succeeded)
+        assertFalse(scriptAlreadyLoaded.confirmed)
+
         val killed = TempSessionEvaluator.evaluate(
             transcript = "KernelSU already has root; skipping exploit\n",
             scriptLog = "",
@@ -96,6 +106,7 @@ class TempSessionVerdictTest {
             stopRequested = false,
         )
         assertFalse(killed.confirmed)
+        assertFalse(killed.succeeded)
     }
 
     @Test

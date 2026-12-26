@@ -85,7 +85,7 @@ internal object KpmModuleWorker {
 
         val policy = when (spec.kind) {
             ManagerKind.KERNELSU -> KsudPolicy.INSTALLED_THEN_BUNDLED
-            ManagerKind.SUKISU_NOVA -> KsudPolicy.INSTALLED_ONLY
+            else -> KsudPolicy.INSTALLED_ONLY
         }
         val located = when (val res = AndroidKsudLocator.locate(app, spec, policy, allowPrAndCustomSigner = true)) {
             is KsudResolution.Found -> res.located

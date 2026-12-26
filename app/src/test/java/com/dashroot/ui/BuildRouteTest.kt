@@ -175,10 +175,16 @@ class BuildRouteTest {
             AvbTool.writeFile(vbmeta, badBytes)
             assertEquals(BuildRoute.TWO_STAGE, AospTrustProbe.evaluate(dir, testkeySha1).route)
 
-            // 7) 已签名 init_boot（非 algo=NONE）→ 保守回退两阶段。
+            // 7) 第三方移植包常见的已签名 init_boot（AVBf Footer + SHA256_RSA4096，且与 vbmeta HASH 一致）→ 宽松放行单阶段直通。
             AvbTool.writeFile(vbmeta, goodBytes)
             makeInitBoot(dir, "init_boot.img", seed = 11, algo = 2, key = testkey)
-            assertEquals(BuildRoute.TWO_STAGE, AospTrustProbe.evaluate(dir, testkeySha1).route)
+            val signedFooterReport = AospTrustProbe.evaluate(dir, testkeySha1)
+            assertEquals(BuildRoute.SINGLE_STAGE_AOSP, signedFooterReport.route)
+            assertTrue(signedFooterReport.initBootHasFooter)
+
+            // 7b) 既无 AVBf 尾部也无 ANDROID! 魔数的损坏镜像 → 阻断。
+            File(dir, "init_boot.img").writeBytes(ByteArray(4096) { 0x55 })
+            assertTrue(AospTrustProbe.evaluate(dir, testkeySha1).isBlocked)
 
             // 8) 缺少文件 → 保守回退两阶段。
             vbmeta.delete()
@@ -189,59 +195,39 @@ class BuildRouteTest {
     }
 
     @Test
-    fun routePolicyAllowsSingleStageOnlyBelow183AndClamps183AndAboveToTwoStage() {
+    fun routePolicyDelegatesEntirelyToCryptographicProbeWithoutVersionWhitelist() {
         assertTrue(BuildRoutePolicy.SINGLE_STAGE_FAST_TRACK_ENABLED)
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.004", "16"))
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.138", "16"))
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.182", "16"))
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.10.043", "15"))
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.044", "15"))
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.073", "15"))
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.120", "15"))
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.188", "15"))
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.202", "15"))
-        assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.263", "15"))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.10.042", "15"))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.1.11.264", "15"))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.02.153", "15"))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(false, "1.5.10.138", "16"))
-
-        // 183 及以上系统（包括已重签成 testkey 的高版本设备）必须强制拒绝单流程
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.183", "16"))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.259", "16"))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.358", "16"))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, null, "16"))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "未检测到", "16"))
-        assertFalse(BuildRoutePolicy.isSingleStageAllowed(true, "1.5.10.138", "15"))
+        // 版本号白名单已废除：任意 ZUXOS / Android 17 / 移植 ROM 只要密码学探针通过即可单阶段直通
+        for (ver in listOf("1.1.10.043", "1.5.10.138", "1.5.10.259", "1.5.10.358", "2.5.10.031", null, "", "HyperOS")) {
+            assertTrue(BuildRoutePolicy.isSingleStageAllowed(true, ver, "17"))
+            assertFalse(BuildRoutePolicy.isSingleStageAllowed(false, ver, "17"))
+        }
 
         val probeAosp = AospTrustReport(
             route = BuildRoute.SINGLE_STAGE_AOSP,
             vbmetaKeySha1 = testkeySha1,
             vbmetaKeyBits = 4096,
             reason = "probe-aosp",
+            verdict = TrustProbeVerdict.VERIFIED_AOSP,
+            initBootHashOwner = "vbmeta_system",
+            initBootHasFooter = false,
+            ablTrustsAospTestkey = true,
         )
-        // 183 以下 + 探针通过 → 放行单阶段直通
-        val allowed138 = BuildRoutePolicy.resolve(probeAosp, "1.5.10.138", "16")
-        assertEquals(BuildRoute.SINGLE_STAGE_AOSP, allowed138.route)
-        assertTrue(allowed138.isSingleStage)
-
-        // 183 及以上即使探针命中 testkey（例如免解重签机）→ 强制钳制回标准两阶段
-        for (highVer in listOf("1.5.10.183", "1.5.10.259", "1.5.10.358", null, "")) {
-            val clamped = BuildRoutePolicy.resolve(probeAosp, highVer, "16")
-            assertEquals("版本 $highVer 不得进入单阶段", BuildRoute.TWO_STAGE, clamped.route)
-            assertFalse(clamped.isSingleStage)
-            assertEquals(testkeySha1, clamped.vbmetaKeySha1)
-            assertEquals(4096, clamped.vbmetaKeyBits)
+        for (ver in listOf("1.5.10.138", "1.5.10.259", "2.5.10.031", null, "")) {
+            val resolved = BuildRoutePolicy.resolve(probeAosp, ver, "17")
+            assertEquals(BuildRoute.SINGLE_STAGE_AOSP, resolved.route)
+            assertTrue(resolved.isSingleStage)
+            assertEquals("vbmeta_system", resolved.initBootHashOwner)
+            assertFalse(resolved.initBootHasFooter)
         }
 
-        // 183 以下但原厂非 AOSP 签名 → 保持标准两阶段
         val probeTwoStage = AospTrustReport(
             route = BuildRoute.TWO_STAGE,
             vbmetaKeySha1 = "deadbeef",
             vbmetaKeyBits = 4096,
             reason = "probe-vendor",
+            verdict = TrustProbeVerdict.NEEDS_AOSP_CHAIN,
         )
-        assertEquals(probeTwoStage, BuildRoutePolicy.resolve(probeTwoStage, "1.5.10.138", "16"))
-        assertEquals(probeTwoStage, BuildRoutePolicy.resolve(probeTwoStage, "1.5.10.259", "16"))
+        assertEquals(probeTwoStage, BuildRoutePolicy.resolve(probeTwoStage, "2.5.10.031", "17"))
     }
 }

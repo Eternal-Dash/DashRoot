@@ -1,0 +1,6 @@
+{
+  "backendId": "tb322-ext",
+  "libraryName": "libtb322root.so",
+  "notes": "Android 17 (ZUXOS 2.5.10.031 / 6.6.139) 及后续高版本扩展 Profile 空位；放入实际文件后在此追加条目或直接在设置页手动选中。",
+  "profiles": []
+}

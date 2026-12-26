@@ -2,6 +2,7 @@ package com.dashroot.ui
 
 import android.animation.ValueAnimator
 import android.os.SystemClock
+import android.system.Os
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -22,22 +23,29 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.roundToInt
 
 /**
@@ -59,13 +67,44 @@ internal fun TempSessionPage(
     stepNumber: Int = if (stage == 1) 2 else 1,
     totalSteps: Int = if (stage == 1) 6 else 4,
     taskSlot: String = "",
+    plannedCode: String = "",
+    needsShizuku: Boolean = false,
 ) {
+    val context = LocalContext.current
     val view = LocalView.current
     DisposableEffect(view) {
         val previous = view.keepScreenOn
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = previous }
     }
+
+    // 实时感知本机命中的后端方案（自动匹配或设置页手动强选），用于展示与适配进度条节奏。
+    val overrideState by SessionBackendPrefs.state.collectAsState()
+    val liveSessionRun by TempSessionWorker.status.collectAsState()
+    var resolvedPlan by remember { mutableStateOf<ResolvedSessionPlan?>(null) }
+    LaunchedEffect(overrideState) {
+        resolvedPlan = withContext(Dispatchers.IO) {
+            val loaded = SessionBackendPrefs.load(context)
+            val uname = runCatching { Os.uname()?.release.orEmpty() }.getOrDefault("")
+            val isPortedRom = SessionProfileCatalog.isPortedTargetDevice(readDeviceFacts(context))
+            val backends = SessionProfileCatalog.discoverBackends(File(context.applicationInfo.nativeLibraryDir))
+            val profiles = SessionProfileCatalog.scanAllProfiles(context)
+            SessionProfileCatalog.resolvePlan(
+                uname = uname,
+                backends = backends,
+                profiles = profiles,
+                override = loaded,
+                securityPatch = android.os.Build.VERSION.SECURITY_PATCH,
+                isPortedRom = isPortedRom,
+            )
+        }
+    }
+    val activeBackendKind = liveSessionRun.backendKind ?: resolvedPlan?.backend?.kind
+    val resolvedCode = plannedCode.ifBlank { resolvedPlan?.planCode.orEmpty() }.ifBlank { "43499" }
+    val usesWireless = needsShizuku || activeBackendKind == TempSessionBackendKind.TB322_EXT || activeBackendKind == TempSessionBackendKind.RE98260
+    val wirelessState by WirelessAdbEngine.status.collectAsState()
+    val pacingMillis = TempSessionBackendRegistry.pacingMillisOf(activeBackendKind)
+    val latestTelemetryProgress by rememberUpdatedState(progress)
 
     val initialPreviewProgress = if (state == "RUNNING" && progress > 0.005f) {
         progress.coerceIn(0f, WizardMotion.TempRootHoldProgress)
@@ -76,12 +115,12 @@ internal fun TempSessionPage(
     var elapsedSec by remember(stage) {
         mutableIntStateOf(
             if (state == "RUNNING" && initialPreviewProgress > 0f) {
-                (initialPreviewProgress / WizardMotion.TempRootHoldProgress * 20f).roundToInt()
+                (initialPreviewProgress / WizardMotion.TempRootHoldProgress * (pacingMillis / 1000f)).roundToInt()
             } else 0
         )
     }
 
-    LaunchedEffect(state) {
+    LaunchedEffect(state, pacingMillis) {
         val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
         when (state) {
             "RUNNING" -> {
@@ -93,22 +132,26 @@ internal fun TempSessionPage(
                 }
                 wasRunning = true
                 val startTime = SystemClock.elapsedRealtime() -
-                    (startFraction / WizardMotion.TempRootHoldProgress * WizardMotion.TempRootPacedMillis).toLong()
-                // 会话期间避免 165 Hz 每帧重组拖累执行组件：前 20 秒低频更新进度（交由 SmoothProgressBar 弹簧平滑插值），
-                // 到达 94% 后改为每秒只更新一次计时器，零空转重组。
+                    (startFraction / WizardMotion.TempRootHoldProgress * pacingMillis).toLong()
+                // GhostLock 沿用 20s 曲线；扩展后端（如 libtb322root.so）使用 45s 曲线并与真实 stdout 遥测里程碑取大融合，
+                // 保持相同的平滑流光与 94% 呼吸停驻体验，完成瞬间疾速冲线 100%。
                 while (true) {
                     val elapsed = (SystemClock.elapsedRealtime() - startTime).coerceAtLeast(0L)
                     elapsedSec = (elapsed / 1000L).toInt()
-                    if (elapsed < WizardMotion.TempRootPacedMillis) {
-                        val target = WizardMotion.tempRootPacedProgress(elapsed)
-                        if (target > paced.value) paced.snapTo(target)
-                        delay(if (reducedMotion) 250L else 120L)
-                    } else {
-                        if (paced.value < WizardMotion.TempRootHoldProgress) {
-                            paced.snapTo(WizardMotion.TempRootHoldProgress)
-                        }
-                        delay(1000L)
-                    }
+                    val scaledElapsed = if (pacingMillis > 0L) {
+                        (elapsed * WizardMotion.TempRootPacedMillis / pacingMillis).coerceAtMost(WizardMotion.TempRootPacedMillis)
+                    } else elapsed
+                    val timeTarget = WizardMotion.tempRootPacedProgress(scaledElapsed)
+                    val telemetryTarget = if (activeBackendKind == TempSessionBackendKind.TB322_EXT || activeBackendKind == TempSessionBackendKind.RE98260) {
+                        latestTelemetryProgress.coerceIn(0f, WizardMotion.TempRootHoldProgress)
+                    } else 0f
+                    val target = maxOf(timeTarget, telemetryTarget)
+                    if (target > paced.value) paced.snapTo(target)
+                    delay(
+                        if (paced.value >= WizardMotion.TempRootHoldProgress && elapsed >= pacingMillis) 1000L
+                        else if (reducedMotion) 250L
+                        else 120L,
+                    )
                 }
             }
             "DONE" -> {
@@ -149,18 +192,16 @@ internal fun TempSessionPage(
     val bodyCopy = when (state) {
         "DONE" -> when {
             message.contains("已有 Root") -> message
-            stage == 1 -> "临时 Root 已就绪，下一步单独请求 DashRoot 授权。"
-            else -> "临时 Root 已就绪，本阶段不再要求授权，下一步直接开始修补管理器镜像。"
+            stage == 1 -> "临时 Root 已就绪，下一步为 DashRoot 授予权限。"
+            else -> "临时 Root 已就绪，下一步开始修补管理器镜像。"
         }
-        "RUNNING" -> if (message.isNotBlank()) message else "正在获取临时 Root…"
+        "RUNNING" -> if (message.isNotBlank()) message else "正在建立临时会话…"
         "WAIT_STORAGE" -> "等待文件访问授权后继续。"
         "FAILED" -> message.ifBlank { "临时 Root 未完成，请重试。" }
         else -> if (stage == 2) {
-            "已进入第 2 阶段，上一阶段的临时 Root 已失效，请重新获取。\n" +
-                "上次配置已写入系统，无需进行再次授权，成功后点击下一步即可。"
+            "重启后临时 Root 已失效，点击下方按钮重新获取后即可继续。"
         } else {
-            "本机按「还没有 Root」处理。点下方「开始获取临时 Root」运行内置方案，" + manager +
-                " 会在成功后接管系统权限。届时再单独给 DashRoot 授权。"
+            "准备就绪，点击下方按钮开始获取 $manager 临时 Root。"
         }
     }
 
@@ -239,10 +280,36 @@ internal fun TempSessionPage(
             }
             Spacer(Modifier.height(14.dp))
 
-            LocalSwap(bodyCopy, modifier = Modifier.fillMaxWidth()) { text ->
-                Text(text, color = P.sub, fontSize = 14.sp, lineHeight = 22.sp)
+            val planDisplay = buildString {
+                append(resolvedCode)
+                if (resolvedPlan?.backendForced == true) append(" · 手动")
             }
-            Spacer(Modifier.height(16.dp))
+            val channelDisplay = when {
+                !usesWireless -> "内置直连"
+                wirelessState.ready -> "无线调试已就绪"
+                else -> "待激活无线调试"
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SlotMetaPill(
+                    label = "选用方案",
+                    value = planDisplay,
+                    modifier = Modifier.weight(1f),
+                )
+                SlotMetaPill(
+                    label = "执行通道",
+                    value = channelDisplay,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+
+            LocalSwap(bodyCopy, modifier = Modifier.fillMaxWidth()) { text ->
+                Text(text, color = P.ink.copy(alpha = 0.85f), fontSize = 14.sp, lineHeight = 22.sp)
+            }
+            Spacer(Modifier.height(14.dp))
 
             // 仅 KernelSU 流程在模块加载时可能自动拉起管理器；SukiSU Nova 实测不会自动跳转，隐藏该提示条。
             val showAutoJumpNotice = remember(manager) {

@@ -1,0 +1,6 @@
+{
+  "backendId": "98260",
+  "libraryName": "libtb322root.so",
+  "notes": "原厂 ZUXOS Android 17（98260 / libtb322root.so）专用 Profile 目录。当前 6.6.139-android15-8-g5d4cdf2ffe45-ab16023396-4k 已内嵌于 libtb322root.so 内部；后续扩展原厂 98260 Profile 可直接放入此目录。",
+  "profiles": []
+}

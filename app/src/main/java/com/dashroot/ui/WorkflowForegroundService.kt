@@ -36,6 +36,8 @@ internal class WorkflowForegroundService : Service() {
 
     private var activeTask = false
 
+    private var foregroundStarted = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -44,7 +46,12 @@ internal class WorkflowForegroundService : Service() {
             ?: if (activeTask) "DashRoot · 构建流程进行中" else "DashRoot · 后台保活运行中"
         val text = intent?.getStringExtra(EXTRA_TEXT)
             ?: if (activeTask) "点击返回任务，查看设备检查或镜像处理进度。" else "保持进程常驻，切换至 Root 管理器时不易被系统回收 · 点击返回"
+        startForegroundWithCurrentState(title = title, text = text, startId = startId)
+        // Never silently restart work after process death; the user resumes from a checkpoint.
+        return START_NOT_STICKY
+    }
 
+    private fun startForegroundWithCurrentState(title: String, text: String, startId: Int) {
         try {
             val notificationManager = getSystemService(NotificationManager::class.java)
             notificationManager.createNotificationChannel(
@@ -75,16 +82,16 @@ internal class WorkflowForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION, notification)
             }
+            foregroundStarted = true
             WorkflowGuard.markRunning(activeTask)
         } catch (_: RuntimeException) {
+            foregroundStarted = false
             WorkflowGuard.markUnavailable()
             if (activeTask) {
                 WorkflowJournal(this).append("前台服务未能启动；流程仍可从检查点恢复。", "SERVICE")
             }
             stopSelf(startId)
         }
-        // Never silently restart work after process death; the user resumes from a checkpoint.
-        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -97,6 +104,7 @@ internal class WorkflowForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        foregroundStarted = false
         WorkflowGuard.markStoppedIfRunning()
         super.onDestroy()
     }

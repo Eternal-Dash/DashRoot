@@ -1,0 +1,21 @@
+{
+  "backendId": "Re98260",
+  "libraryName": "libtb322ext.so",
+  "notes": "拯救者 Y700 四代第三方移植 ROM（Re98260 / libtb322ext.so）外置 C982 v4 + kallsyms Profile 目录。按完整 uname -r 精确匹配，不按哈希门禁。",
+  "profiles": [
+    {
+      "file": "kernel-6.6.89-ab13680582.c982",
+      "kallsyms": "kallsyms-6.6.89-ab13680582.txt",
+      "displayName": "Re98260 · 6.6.89-ab13680582 (移植 ROM)",
+      "kernelRelease": "6.6.89-android15-8-g14220ae4ce65-ab13680582-4k",
+      "deviceModel": "TB322FC-Port"
+    },
+    {
+      "file": "kernel-6.6.118-ab14943902.c982",
+      "kallsyms": "kallsyms-6.6.118-ab14943902.txt",
+      "displayName": "Re98260 · 6.6.118-ab14943902 (移植 ROM)",
+      "kernelRelease": "6.6.118-android15-8-g350f378eb496-ab14943902-4k",
+      "deviceModel": "TB322FC-Port"
+    }
+  ]
+}
