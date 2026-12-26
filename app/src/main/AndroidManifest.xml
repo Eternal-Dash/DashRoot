@@ -1,12 +1,24 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Manager packages: 与 GhostLock root 脚本里的 find 名单一致（KernelSU / SukiSU / ReSukiSU / BakaSU / KowSU）。 -->
+    <!-- 内置无线调试通道（targetSdk=35 隐式涵盖本地网络发现，不声明 ACCESS_LOCAL_NETWORK） -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <!-- Manager packages + 系统设置（用于直达「无线调试」磁贴二级页）。 -->
     <queries>
+        <package android:name="com.topjohnwu.magisk" />
+        <package android:name="me.bmax.apatch" />
+        <package android:name="com.rifsxd.ksunext" />
+        <package android:name="com.android.settings" />
         <package android:name="com.sukisu.ultra" />
         <package android:name="com.sukisu.ultra.pr" />
         <package android:name="com.resukisu.resukisu" />
@@ -16,6 +28,7 @@
         <package android:name="me.weishu.kernelsu.pr" />
         <package android:name="com.sukisu.nova" />
         <package android:name="com.sukisu.nova.pr" />
+        <package android:name="me.yuki.fina" />
     </queries>
     <application android:allowBackup="false" android:requestLegacyExternalStorage="true" android:label="DashRoot" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/AppTheme" android:supportsRtl="true">
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.managerfiles" android:exported="false" android:grantUriPermissions="true">
@@ -24,7 +37,14 @@
         <service android:name=".WorkflowForegroundService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated interactive workflow and checkpoint monitoring while the user switches to a root manager" />
         </service>
-        <activity android:name=".MainActivity" android:exported="true">
+        <receiver
+            android:name=".WirelessPairingReplyReceiver"
+            android:exported="false" />
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

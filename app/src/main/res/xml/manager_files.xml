@@ -1,1 +1,4 @@
-<paths><cache-path name="manager" path="manager-installer/" /></paths>
+<paths>
+    <cache-path name="manager" path="manager-installer/" />
+    <files-path name="manager_verified" path="manager_verified/" />
+</paths>

@@ -7,6 +7,9 @@
 # 完整保留本应用包内全部类、枚举、页面、工作器及底层组件，杜绝误裁与枚举恢复回归。
 -keep class com.dashroot.ui.** { *; }
 
+# 保留预编译 libadb.so JNI_OnLoad 注册的 SPAKE2 桥接类与方法。
+-keep class moe.shizuku.manager.adb.** { *; }
+
 # 显式保留 AndroidManifest 中声明的 FileProvider。
 -keep class androidx.core.content.FileProvider { *; }
 

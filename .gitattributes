@@ -9,6 +9,7 @@
 *.webp binary
 *.img binary
 *.bin binary
+*.c982 binary
 *.so binary
 *.apk binary
 *.pk8 binary
