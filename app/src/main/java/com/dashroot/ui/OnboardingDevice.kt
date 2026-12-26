@@ -1,7 +1,6 @@
 package com.dashroot.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,7 +32,8 @@ internal data class OnboardingDeviceVerification(val device: DetectedDevice, val
     val passed get() = !checking && device.matchesPlannedRange && device.runningSlot != null
     val failure get() = when {
         checking || passed -> null
-        device.support == DeviceSupport.OUTSIDE_PLANNED_RANGE -> "当前设备未通过适配检查。支持 TB322FC 的 Android 15 全系正式版(ZUXOS 1.1.10.043 ~ 1.1.11.263)及 Android 16 全系正式版(ZUXOS 1.5.10.004 ~ 1.5.10.358)，请核对设备型号、系统版本与内核构建串。"
+        device.unmatchedPortedRom -> "检测到第三方移植系统，但当前宿主机内核尚未收录 Re98260 Profile，无法使用创生构建；如已有 Root 权限，进入后仍可使用「更多」页面功能。"
+        device.support == DeviceSupport.OUTSIDE_PLANNED_RANGE -> "当前设备未在默认适配名单内。支持 TB322FC 原厂 Android 15 / 16 / 17 系统及部分已收录 Profile 的第三方移植 ROM，请进入主页核对兼容性。"
         device.support == DeviceSupport.UNDETERMINED -> "未能确认设备型号或系统版本。"
         else -> "未能确认运行槽。"
     }
@@ -43,9 +43,9 @@ internal data class OnboardingDeviceVerification(val device: DetectedDevice, val
 internal fun DeviceVerificationCard(verification: OnboardingDeviceVerification, onRetry: () -> Unit) {
     val device = verification.device
     val statusText = when {
-        verification.checking -> "正在校验"
-        verification.passed -> "校验通过"
-        else -> "校验未通过"
+        verification.checking -> "正在核对"
+        verification.passed -> "基础信息已核对"
+        else -> "待确认"
     }
     val badgeBg by animateColorAsState(
         targetValue = if (verification.passed) P.ink else P.soft,
@@ -64,7 +64,6 @@ internal fun DeviceVerificationCard(verification: OnboardingDeviceVerification, 
             .clip(RoundedCornerShape(22.dp))
             .background(P.card)
             .border(1.dp, P.line, RoundedCornerShape(22.dp))
-            .animateContentSize(WizardMotion.ContentSizeSpring)
             .padding(horizontal = 15.dp, vertical = 11.dp),
     ) {
         Row(
@@ -95,11 +94,11 @@ internal fun DeviceVerificationCard(verification: OnboardingDeviceVerification, 
             height = 2.5.dp,
         )
         Spacer(Modifier.height(4.dp))
-        DeviceCheckRow("型号", device.model)
+        DeviceCheckRow("系统报告型号", device.model)
         DeviceCheckRow("系统", device.system)
         DeviceCheckRow("运行槽", device.runningSlot?.label ?: if (verification.checking) "读取中" else "未确认")
         HorizontalDivider(color = P.line)
-        Text("分区与 Root 状态待确认", Modifier.padding(top = 7.dp),
+        Text("分区与 Root 状态将在构建前核验", Modifier.padding(top = 6.dp),
             color = P.sub, fontSize = 11.sp, lineHeight = 16.sp)
         LocalReveal(verification.failure != null) {
             val message = verification.failure.orEmpty()

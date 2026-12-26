@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -88,6 +90,10 @@ internal fun DashRootEntry(restoredInstance: Boolean) {
     LaunchedEffect(resumingTask) {
         if (resumingTask) enteredToken = onboardingProcessToken
     }
+    // 冷启动静默查新：仅命中 6h 缓存或后台刷新，不弹窗、不阻塞主界面、不占 DashRootApp 寄存器。
+    LaunchedEffect(Unit) {
+        ManagerUpdateRepository.checkLatest(context.applicationContext, ManagerKind.KERNELSU, force = false)
+    }
     var reviewing by rememberSaveable { mutableStateOf(false) }
     var options by remember(store) { mutableStateOf(store.options()) }
     val appearance = remember(context) { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE) }
@@ -104,6 +110,8 @@ internal fun DashRootEntry(restoredInstance: Boolean) {
     val backdrop = if (currentDark) Dark.bg else Light.bg
     val appTravel = with(LocalDensity.current) { 20.dp.roundToPx() }
 
+    MaterialTheme(typography = DashRootFonts.typography) {
+    CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = DashRootFonts.sansFamily)) {
     AnimatedContent(
         targetState = destination,
         modifier = Modifier.fillMaxSize().clipToBounds().background(backdrop),
@@ -137,9 +145,13 @@ internal fun DashRootEntry(restoredInstance: Boolean) {
                         store.saveOptions(updated)
                     },
                 ) {
-                    DashRootApp(restoredInstance, darkOverride) { dark ->
-                        darkOverride = dark
-                        appearance.edit().putBoolean("dark", dark).apply()
+                    ContinuityBuildHost(dark = currentDark) {
+                        SwitchyardHost(dark = currentDark) {
+                            DashRootApp(restoredInstance, darkOverride) { dark ->
+                                darkOverride = dark
+                                appearance.edit().putBoolean("dark", dark).apply()
+                            }
+                        }
                     }
                 }
             }
@@ -156,6 +168,8 @@ internal fun DashRootEntry(restoredInstance: Boolean) {
                 },
             )
         }
+    }
+    }
     }
 }
 
@@ -179,7 +193,8 @@ private fun OnboardingJourney(
         else initial
     }
     var permissions by remember(context) { mutableStateOf(readOnboardingPermissions(context)) }
-    var deviceVerification by remember { mutableStateOf(OnboardingDeviceVerification(readDeviceFacts())) }
+    var networkRefreshKey by remember { mutableIntStateOf(0) }
+    var deviceVerification by remember { mutableStateOf(OnboardingDeviceVerification(readDeviceFacts(context))) }
     var verificationRequest by remember { mutableIntStateOf(0) }
     var workspaceError by remember { mutableStateOf(false) }
     var showingCredits by rememberSaveable(reviewing) { mutableStateOf(false) }
@@ -203,15 +218,17 @@ private fun OnboardingJourney(
         welcomeSeen = true, doNotShowAgain = doNotShowAgain)
     fun refreshPermissions() {
         permissions = readOnboardingPermissions(context)
+        networkRefreshKey++
     }
     fun move(target: Int) {
         val destination = safeOnboardingPage(target, accepted)
         if (destination != page) {
             showingCredits = false
-            if (destination == 2) deviceVerification = deviceVerification.copy(checking = true)
+            if (destination == 2 && !deviceVerification.passed) {
+                deviceVerification = deviceVerification.copy(checking = true)
+            }
         }
         page = destination
-        if (!reviewing) store.save(snapshot())
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             motion.animateTo(destination, !ValueAnimator.areAnimatorsEnabled())
         }
@@ -253,12 +270,15 @@ private fun OnboardingJourney(
         if (isActive && !finishing && !permissions.files && page > 2) move(2)
     }
     LaunchedEffect(isActive, page, verificationRequest) {
-        if (!isActive || page < 2) return@LaunchedEffect
+        // 仅在第 3 页（设备与授权）或用户点重试时于 IO 线程校验，绝不在第 4/5 页重复卡帧校验
+        if (!isActive || page != 2) return@LaunchedEffect
         val started = SystemClock.elapsedRealtime()
-        val facts = readDeviceFacts()
-        val slot = withContext(Dispatchers.IO) { readRunningSlot() }
-        if (page == 2 && ValueAnimator.areAnimatorsEnabled()) {
-            val remaining = 550 - (SystemClock.elapsedRealtime() - started)
+        val (facts, slot) = withContext(Dispatchers.IO) {
+            readDeviceFacts(context) to readRunningSlot()
+        }
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            // 等待 420ms 切页图形变形完全平稳落位后再刷新卡片展开状态，杜绝右侧图形被连带抽搐
+            val remaining = 480 - (SystemClock.elapsedRealtime() - started)
             if (remaining > 0) delay(remaining)
         }
         val checked = OnboardingDeviceVerification(
@@ -292,6 +312,11 @@ private fun OnboardingJourney(
         }
     }
 
+    val networkStatus = rememberOnboardingNetworkStatus(
+        active = isActive && page == 2,
+        refreshKey = networkRefreshKey,
+    )
+
     CompositionLocalProvider(LocalPalette provides palette) {
         Column(
             Modifier.fillMaxSize().background(palette.bg).statusBarsPadding().navigationBarsPadding()
@@ -315,6 +340,7 @@ private fun OnboardingJourney(
                     verificationRequest++
                 },
                 permissions = permissions,
+                networkStatus = networkStatus,
                 workspaceError = workspaceError,
                 onRefreshPermissions = ::refreshPermissions,
                 modifier = Modifier.weight(1f).fillMaxSize()

@@ -80,4 +80,18 @@ class OnboardingPolicyTest {
         assertFalse(saved.welcomeSeen)
         assertTrue(completedOnboarding(saved.copy(page = 4, accepted = true, doNotShowAgain = true)).completed)
     }
+
+    @Test fun outdatedNoticeRevisionResetsUncompletedAcceptanceOnly() {
+        val oldInProgress = OnboardingSaved(page = 4, accepted = true, completed = false, noticeRevision = 1)
+        val migrated = migrateOnboardingSaved(oldInProgress)
+        assertFalse(migrated.accepted)
+        assertEquals(3, migrated.page)
+        assertEquals(CURRENT_NOTICE_REVISION, migrated.noticeRevision)
+
+        val alreadyCompleted = OnboardingSaved(page = 4, accepted = true, completed = true, doNotShowAgain = true, noticeRevision = 1)
+        val migratedDone = migrateOnboardingSaved(alreadyCompleted)
+        assertTrue(migratedDone.completed)
+        assertTrue(migratedDone.accepted)
+        assertEquals(alreadyCompleted, migratedDone)
+    }
 }

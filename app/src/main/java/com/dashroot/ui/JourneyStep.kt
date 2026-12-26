@@ -3,6 +3,7 @@ package com.dashroot.ui
 /** Stable IDs belong to the journal. Only the order within each displayed stage may change. */
 internal enum class JourneyStep(val title: String) {
     DEVICE("检查设备环境"),
+    SHIZUKU_ACTIVATE("激活 Shizuku"),
     PREPARATION("获取临时 Root"),
     APP_GRANT("授权给 DashRoot"),
     EXPORT("提取当前槽分区镜像"),
@@ -31,6 +32,9 @@ internal enum class JourneyStep(val title: String) {
 
     /** 条件插入的 KPM 扩展步骤（后续 SuSFS 等可选扩展沿用同一约定）。 */
     val isConditionalKpmStep get() = this == KPM_RESIGN || this == KPM_MODULE
+
+    /** 条件插入的内置无线调试（Shizuku）步骤：当安全补丁判定或手动选用 `98260` 时插入。 */
+    val isConditionalShizukuStep get() = this == SHIZUKU_ACTIVATE
 }
 
 // 第一阶段同样先取临时 Root：后续的授权与分区提取都要用 su，没有 root 时这两步都跑不动。
@@ -80,15 +84,26 @@ internal fun journeySteps(
     flow: Flow,
     singleStage: Boolean = false,
     kpmEnabled: Boolean = false,
-): List<JourneyStep> = when (flow) {
-    Flow.PREPARE2, Flow.RUN2, Flow.DONE2, Flow.RESTART2 ->
-        if (kpmEnabled) secondStageWithKpm else secondStage
-    Flow.PREPARE1, Flow.RUN1 -> when {
-        singleStage && kpmEnabled -> singleStageFirstWithKpm
-        singleStage -> singleStageFirst
+    needsShizuku: Boolean = false,
+): List<JourneyStep> {
+    val base = when (flow) {
+        Flow.PREPARE2, Flow.RUN2, Flow.DONE2, Flow.RESTART2 ->
+            if (kpmEnabled) secondStageWithKpm else secondStage
+        Flow.PREPARE1, Flow.RUN1 -> when {
+            singleStage && kpmEnabled -> singleStageFirstWithKpm
+            singleStage -> singleStageFirst
+            else -> firstStage
+        }
         else -> firstStage
     }
-    else -> firstStage
+    if (!needsShizuku) return base
+    val prepIdx = base.indexOf(JourneyStep.PREPARATION)
+    if (prepIdx < 0) return base
+    return buildList(base.size + 1) {
+        addAll(base.subList(0, prepIdx))
+        add(JourneyStep.SHIZUKU_ACTIVATE)
+        addAll(base.subList(prepIdx, base.size))
+    }
 }
 
 internal fun restoreStepIndex(
@@ -97,9 +112,10 @@ internal fun restoreStepIndex(
     oldIndex: Int,
     singleStage: Boolean = false,
     kpmEnabled: Boolean = false,
+    needsShizuku: Boolean = false,
 ): Int {
     if (flow != Flow.RUN1 && flow != Flow.RUN2) return 0
-    val steps = journeySteps(flow, singleStage, kpmEnabled)
+    val steps = journeySteps(flow, singleStage, kpmEnabled, needsShizuku)
     if (key != null) {
         val exact = steps.indexOfFirst { it.name == key }
         if (exact >= 0) return exact
@@ -124,7 +140,8 @@ internal fun preparationSatisfied(
     prepared: Boolean,
     singleStage: Boolean = false,
     kpmEnabled: Boolean = false,
-) = JourneyStep.PREPARATION !in journeySteps(flow, singleStage, kpmEnabled) || prepared
+    needsShizuku: Boolean = false,
+) = JourneyStep.PREPARATION !in journeySteps(flow, singleStage, kpmEnabled, needsShizuku) || prepared
 
 internal fun requiredEarlierStep(
     flow: Flow,
@@ -133,8 +150,9 @@ internal fun requiredEarlierStep(
     authorized: Boolean,
     singleStage: Boolean = false,
     kpmEnabled: Boolean = false,
+    needsShizuku: Boolean = false,
 ): JourneyStep? = when {
-    (step == JourneyStep.APP_GRANT || step.needsRoot) && !preparationSatisfied(flow, prepared, singleStage, kpmEnabled) ->
+    (step == JourneyStep.APP_GRANT || step.needsRoot) && !preparationSatisfied(flow, prepared, singleStage, kpmEnabled, needsShizuku) ->
         JourneyStep.PREPARATION
     (step.needsAppGrant || (flow == Flow.RUN1 && singleStage && step.needsRoot)) && !authorized ->
         JourneyStep.APP_GRANT

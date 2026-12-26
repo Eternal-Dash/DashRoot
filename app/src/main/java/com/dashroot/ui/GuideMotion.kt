@@ -1,6 +1,10 @@
 package com.dashroot.ui
 
+import android.animation.ValueAnimator
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
@@ -41,6 +45,33 @@ internal fun AssetIcon(@DrawableRes id: Int, description: String?, modifier: Mod
 }
 
 internal val LocalGuideEntryProgress = staticCompositionLocalOf<State<Float>?> { null }
+
+/** 各元素独立计时，只在绘制层更新，避免影响测量与相邻卡片的布局。 */
+@Composable
+internal fun Modifier.guideEntrance(
+    trigger: Int,
+    delayMs: Int,
+    durationMs: Int,
+    easing: Easing,
+    fromX: Dp = 0.dp,
+    fromY: Dp = 0.dp,
+    fromScale: Float = 1f,
+): Modifier {
+    if (!ValueAnimator.areAnimatorsEnabled()) return this
+    val clock = remember(trigger) { Animatable(0f) }
+    LaunchedEffect(clock) {
+        clock.animateTo(1f, tween(durationMs, delayMs, LinearEasing))
+    }
+    return graphicsLayer {
+        val t = clock.value
+        val remaining = 1f - easing.transform(t)
+        translationX = fromX.toPx() * remaining
+        translationY = fromY.toPx() * remaining
+        scaleX = 1f - (1f - fromScale) * remaining
+        scaleY = scaleX
+        alpha = 1f - (1f - t) * (1f - t)
+    }
+}
 
 /** Share the reveal's frame clock and defer animation reads to the affected layers. */
 @Composable

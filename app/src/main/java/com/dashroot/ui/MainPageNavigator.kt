@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
@@ -30,6 +32,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 private val pageSpring = spring(dampingRatio = 0.86f, stiffness = 440f, visibilityThreshold = .003f)
+
+internal val LocalTabSelected = staticCompositionLocalOf { true }
+internal val LocalGoHome = staticCompositionLocalOf<() -> Unit> { {} }
 
 internal fun usesNavigationRail(width: Dp, height: Dp): Boolean =
     width >= 960.dp && width > height
@@ -74,7 +79,12 @@ internal fun DashRootPageNavigation(
                 }
             }
         Box(Modifier.fillMaxSize().then(interaction)) {
-            pageStates.SaveableStateProvider(index) { content(index) }
+            CompositionLocalProvider(
+                LocalTabSelected provides (index == selectedIndex),
+                LocalGoHome provides { onSelect(Page.OVERVIEW.ordinal) },
+            ) {
+                pageStates.SaveableStateProvider(destinations[index].label) { content(index) }
+            }
         }
     }
     if (rail) {

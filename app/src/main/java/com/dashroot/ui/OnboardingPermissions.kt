@@ -63,6 +63,7 @@ internal fun readOnboardingPermissions(context: Context) =
 @Composable
 internal fun OnboardingPermissionGroup(
     permissions: OnboardingPermissions,
+    networkStatus: OnboardingNetworkStatus,
     workspaceError: Boolean,
     actionsEnabled: Boolean,
     onRefresh: () -> Unit,
@@ -70,6 +71,7 @@ internal fun OnboardingPermissionGroup(
     val context = LocalContext.current
     var notificationRequested by rememberSaveable { mutableStateOf(false) }
     var notificationError by rememberSaveable { mutableStateOf(false) }
+    var networkSettingsError by rememberSaveable { mutableStateOf(false) }
     val askFiles = rememberWorkspacePermissionRequest { onRefresh() }
     val notificationSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { onRefresh() }
     val notificationRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onRefresh() }
@@ -91,51 +93,73 @@ internal fun OnboardingPermissionGroup(
         }
     }
 
+    fun askWifi() {
+        networkSettingsError = !OnboardingNetworkChecker.openWifiSettings(context)
+        onRefresh()
+    }
+
     Column(Modifier.fillMaxWidth()) {
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(P.card)
                 .border(1.dp, P.line, RoundedCornerShape(20.dp))
-                .padding(horizontal = 15.dp, vertical = 4.dp),
+                .padding(horizontal = 15.dp, vertical = 2.dp),
         ) {
-            PermissionRow("文件访问", "读取镜像并写入工作目录", "开启文件访问", permissions.files,
-                actionsEnabled, askFiles)
+            PermissionRow("文件访问", "读取镜像并写入工作目录", "开启访问", permissions.files,
+                actionsEnabled, onClick = askFiles)
             HorizontalDivider(color = P.line)
-            PermissionRow("通知", "显示后台任务的运行状态(可选)", "开启通知", permissions.notifications,
-                actionsEnabled, ::askNotifications)
+            PermissionRow("通知", "显示后台任务进度（可选）", "开启通知", permissions.notifications,
+                actionsEnabled, onClick = ::askNotifications)
+            HorizontalDivider(color = P.line)
+            PermissionRow(
+                title = "网络连接",
+                description = "用于方案更新与云端校验（可选）",
+                action = "开启 Wi-Fi",
+                granted = networkStatus.isConnected,
+                available = actionsEnabled,
+                grantedLabel = networkStatus.statusBadge,
+                onClick = ::askWifi,
+            )
         }
-        val hint = if (!permissions.notifications && !notificationError) {
-            "通知为可选项：不开启也能继续，只是后台任务时不显示进度提示。"
-        } else null
-        val error = when {
-            !permissions.notifications && notificationError -> "无法打开通知设置，请从系统设置开启。"
+        // 错误优先级高于普通可选提示，避免工作目录异常被通知提示掩盖。
+        val note = when {
             permissions.files && workspaceError -> "工作目录准备失败，可在设置中重试。"
+            !permissions.notifications && notificationError -> "无法打开通知设置，请从系统设置开启。"
+            !networkStatus.isConnected && networkSettingsError -> "无法打开网络设置，请手动开启 Wi-Fi。"
+            !networkStatus.isConnected -> networkStatus.offlineHint
+            networkStatus == OnboardingNetworkStatus.UNVALIDATED -> networkStatus.offlineHint
+            !permissions.notifications -> "通知与网络均为可选项：不开启仍可继续进入，仅影响对应提醒或云端功能。"
             else -> null
         }
-        (hint ?: error)?.let {
+        note?.let {
             Text(it, Modifier.padding(start = 2.dp, top = 6.dp), color = P.sub,
-                fontSize = 12.sp, lineHeight = 17.sp)
+                fontSize = 11.5.sp, lineHeight = 16.5.sp)
         }
     }
 }
 
 @Composable
 private fun PermissionRow(
-    title: String, description: String, action: String,
-    granted: Boolean, available: Boolean, onClick: () -> Unit,
+    title: String,
+    description: String,
+    action: String,
+    granted: Boolean,
+    available: Boolean,
+    grantedLabel: String = "已开启",
+    onClick: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = P.ink, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
-            Text(description, color = P.sub, fontSize = 12.sp, lineHeight = 17.sp)
+            Text(description, color = P.sub, fontSize = 11.5.sp, lineHeight = 16.sp)
         }
         LocalSwap(if (granted) "GRANTED" else if (!available) "PENDING" else "ACTION", alignment = Alignment.CenterEnd) { mode ->
             if (mode != "ACTION") {
-                Text(if (mode == "GRANTED") "已开启" else "待校验", color = P.sub, fontSize = 12.sp,
-                    lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 12.dp))
+                Text(if (mode == "GRANTED") grantedLabel else "待校验", color = P.sub, fontSize = 12.sp,
+                    lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp))
             } else {
                 val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
                 val source = remember { MutableInteractionSource() }
@@ -146,15 +170,15 @@ private fun PermissionRow(
                     label = "perm-btn-scale",
                 )
                 Box(
-                    Modifier.heightIn(min = 48.dp)
+                    Modifier.heightIn(min = 40.dp)
                         .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (pressed) .82f else 1f }
                         .clip(CircleShape).background(Color.Black)
                         .then(if (P.bg.red < 0.5f) Modifier.border(1.dp, P.sub, CircleShape) else Modifier)
                         .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 13.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(action, color = Color.White, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(action, color = Color.White, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

@@ -418,7 +418,12 @@ internal fun SmoothProgressBar(
         label = "progress-fill",
     )
 
-    val sweepState = if (running && !reducedMotion) {
+    val sweepAlpha by animateFloatAsState(
+        targetValue = if (running) 1f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = WizardMotion.EnterEasing),
+        label = "progress-sweep-alpha",
+    )
+    val sweepState = if ((running || sweepAlpha > 0.01f) && !reducedMotion) {
         val infinite = rememberInfiniteTransition(label = "progress-sweep")
         infinite.animateFloat(
             initialValue = 0f,
@@ -468,12 +473,12 @@ internal fun SmoothProgressBar(
                     )
                 }
             }
-        } else if (running) {
+        } else if (running || sweepAlpha > 0.01f) {
             val eased = CubicBezierEasing(0.4f, 0f, 0.2f, 1f).transform(sweep)
             val segWidth = size.width * (0.24f + 0.16f * sin(eased * PI).toFloat())
             val startX = -segWidth + (size.width + segWidth) * eased
             drawRoundRect(
-                color = fillColor,
+                color = fillColor.copy(alpha = sweepAlpha),
                 topLeft = Offset(startX, 0f),
                 size = Size(segWidth, size.height),
                 cornerRadius = corner,
@@ -498,7 +503,7 @@ internal fun StatusBadgePill(state: String, modifier: Modifier = Modifier) {
         "WAIT_AUTH" -> "等待 Root 授权"
         "WAIT_STORAGE" -> "等待文件访问权限"
         "FAILED" -> "已暂停，可重试"
-        "BLOCKED" -> "功能待接入"
+        "BLOCKED" -> "当前不可用"
         else -> "等待开始"
     }
 

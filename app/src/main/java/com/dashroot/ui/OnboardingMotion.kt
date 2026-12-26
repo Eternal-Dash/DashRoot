@@ -35,9 +35,9 @@ internal const val QuickPageMillis = 120
 internal val QuickPageEasing = CubicBezierEasing(.16f, .72f, .28f, 1f)
 
 internal enum class OnboardingDesign(val label: String, val description: String) {
-    SCULPTURE("实心形变", "大轮廓连续变形，文字居中。"),
-    WINDOW("展开成窗", "窗口展开与收拢，横屏图形在左。"),
-    ASSEMBLY("图块分合", "图块错位、分开与合拢，横屏图形在右。");
+    SCULPTURE("实心形变", "大轮廓连续变形，过渡柔和（横屏左图右文）。"),
+    WINDOW("展开成窗", "窗口展开与收拢，层次分明（横屏左图右文）。"),
+    ASSEMBLY("图块分合", "图块交错移动，分离与合拢（横屏左图右文）。");
 
     companion object {
         val Default = ASSEMBLY

@@ -62,6 +62,7 @@ internal fun OnboardingStage(
     deviceVerification: OnboardingDeviceVerification,
     onVerifyDevice: () -> Unit,
     permissions: OnboardingPermissions,
+    networkStatus: OnboardingNetworkStatus,
     workspaceError: Boolean,
     onRefreshPermissions: () -> Unit,
     modifier: Modifier = Modifier,
@@ -72,8 +73,8 @@ internal fun OnboardingStage(
         val availableHeight = maxHeight
         val wide = maxWidth >= 680.dp
         val short = maxHeight < 365.dp
-        val split = wide && (design != OnboardingDesign.SCULPTURE || short)
-        val artFirst = design != OnboardingDesign.ASSEMBLY
+        // 横屏统一采用「左图右文」双栏，将可点击卡片与复选框置于右侧顺应右手惯用操作，窄屏保持上下。
+        val split = wide
         val greeting = page == 0 || page == LAST_PAGE
         val artHeight = (maxHeight * if (short) .25f else .34f).coerceAtMost(if (wide) 226.dp else 204.dp)
         val artInk = P.ink
@@ -101,20 +102,28 @@ internal fun OnboardingStage(
                 Column(
                     Modifier.fillMaxWidth()
                         .then(if (copyPage == 3) Modifier else Modifier.verticalScroll(scroll))
-                        .padding(horizontal = if (split) 10.dp else 2.dp, vertical = 8.dp),
+                        .padding(
+                            start = if (split) 0.dp else 2.dp,
+                            end = if (split) 18.dp else 2.dp,
+                            top = 8.dp,
+                            bottom = 8.dp,
+                        ),
                     horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
                 ) {
                     when (copyPage) {
-                        0 -> PageHeading("欢迎使用 DashRoot", "先了解设备、授权与两阶段构建流程。", centered, prominent = true)
+                        0 -> PageHeading("欢迎使用 DashRoot", "从设备检查到多方案构建与置换，快速了解核心能力与使用流程。", centered, prominent = true)
                         1 -> Introduction(introExpanded) { if (copyPage == page) onIntroExpandedChange(it) }
                         2 -> {
-                            PageHeading("设备与授权", "开启文件访问即可继续；通知可选，只影响后台进度提示。")
-                            Spacer(Modifier.height(14.dp))
-                            DeviceVerificationCard(deviceVerification) { if (copyPage == page) onVerifyDevice() }
+                            PageHeading("设备与授权", "文件访问为必需项；通知与网络为可选项，按需开启。")
                             Spacer(Modifier.height(10.dp))
+                            DeviceVerificationCard(deviceVerification) { if (copyPage == page) onVerifyDevice() }
+                            Spacer(Modifier.height(8.dp))
                             OnboardingPermissionGroup(
-                                permissions, workspaceError, copyPage == page,
-                                onRefreshPermissions,
+                                permissions = permissions,
+                                networkStatus = networkStatus,
+                                workspaceError = workspaceError,
+                                actionsEnabled = copyPage == page,
+                                onRefresh = onRefreshPermissions,
                             )
                         }
                         3 -> {
@@ -128,7 +137,7 @@ internal fun OnboardingStage(
                             OnboardingCheck("我已阅读并了解以上内容", accepted, copyPage == page, onAcceptedChange)
                         }
                         LAST_PAGE -> {
-                            PageHeading("引导已完成", "从主页查看设备和系统。设备是否就绪，以实际检查结果为准。", centered, prominent = true)
+                            PageHeading("准备就绪", "前往主页查看设备状态，或在「更多」使用续态构建与置换构建。", centered, prominent = true)
                             Spacer(Modifier.height(12.dp))
                             OnboardingCheck("不再显示", doNotShowAgain, copyPage == page, onDoNotShowAgainChange)
                         }
@@ -137,23 +146,16 @@ internal fun OnboardingStage(
             }
         }
         if (split) {
-            // Keep the split frame fixed across all five pages so the art has one stable anchor.
-            val shift = if (artFirst) 0.dp else 20.dp
-            val maxFrame = if (artFirst) 980.dp else 944.dp
+            // 统一横屏双栏对称框架：左侧图形与右侧交互卡片整体微微左移平衡视觉重心。
             Row(
-                Modifier.offset(x = shift).widthIn(max = maxFrame).fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                verticalAlignment = Alignment.CenterVertically
+                Modifier.widthIn(max = 980.dp).fillMaxWidth().fillMaxHeight(),
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val art = Modifier.weight(1f).heightIn(max = 380.dp).fillMaxHeight()
-                val content = Modifier.weight(1f).heightIn(max = availableHeight)
-                if (artFirst) {
-                    OnboardingArt(design, motion, artInk, options.showFinishCheck, art)
-                    copy(content)
-                } else {
-                    copy(content)
-                    OnboardingArt(design, motion, artInk, options.showFinishCheck, art)
-                }
+                val art = Modifier.weight(0.95f).heightIn(max = 380.dp).fillMaxHeight().offset(x = (-18).dp)
+                val content = Modifier.weight(1.05f).heightIn(max = availableHeight)
+                OnboardingArt(design, motion, artInk, options.showFinishCheck, art)
+                copy(content)
             }
         } else {
             val topInset = when {
@@ -187,19 +189,19 @@ private fun PageHeading(title: String, subtitle: String, centered: Boolean = fal
 @Composable
 private fun Introduction(expanded: Boolean, onExpandedChange: (Boolean) -> Unit) {
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-    PageHeading("构建流程", "先核对设备，再选择管理器。需要授权时，由您在管理器中确认。")
-    Spacer(Modifier.height(16.dp))
+    PageHeading("构建与维护", "首次使用先检查设备，已有 Root 可在「更多」管理方案。")
+    Spacer(Modifier.height(14.dp))
     Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
             .background(P.card)
             .border(1.dp, P.line, RoundedCornerShape(22.dp))
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(horizontal = 18.dp, vertical = 15.dp),
     ) {
-        ReadingItem("第一阶段", "素材与信任链", "提权后提取必要镜像，重签后写入替换信任链。")
-        HorizontalDivider(Modifier.padding(vertical = 13.dp), color = P.line)
-        ReadingItem("第二阶段", "管理器与固化", "重启后临时提权，修补启动镜像并非链式重签，写入以固化权限。")
+        ReadingItem("首次使用", "创生构建", "覆盖原厂系统与部分已收录第三方移植 ROM，支持 5 款 KSU 系管理器完成固化。")
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = P.line)
+        ReadingItem("后续维护", "续态构建与置换构建", "同步官方新版与 SHA-256 核验，支持跨管理器覆写修补与方案置换。")
     }
     Spacer(Modifier.height(12.dp))
     val interaction = remember { MutableInteractionSource() }
@@ -226,14 +228,14 @@ private fun Introduction(expanded: Boolean, onExpandedChange: (Boolean) -> Unit)
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 50.dp)
+                .heightIn(min = 48.dp)
                 .clickable(interactionSource = interaction, indication = null, role = Role.Button) { onExpandedChange(!expanded) }
-                .padding(horizontal = 18.dp, vertical = 13.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                LocalSwap(if (expanded) "收起权限获取说明" else "权限获取说明") { label ->
+                LocalSwap(if (expanded) "收起构建与授权说明" else "查看构建与授权说明") { label ->
                     Text(label, color = P.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -246,11 +248,11 @@ private fun Introduction(expanded: Boolean, onExpandedChange: (Boolean) -> Unit)
             )
         }
         LocalReveal(expanded) {
-            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 15.dp)) {
-                HorizontalDivider(Modifier.padding(bottom = 11.dp), color = P.line)
+            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 14.dp)) {
+                HorizontalDivider(Modifier.padding(bottom = 10.dp), color = P.line)
                 Text(
-                    "我们需要您的 Root 权限，用于回读分区镜像、写入特定分区(覆盖原数据)，结束后自动释放，可在 Root 管理器中撤销。",
-                    color = P.sub, fontSize = 14.sp, lineHeight = 22.sp,
+                    "创生构建第一阶段提取备份并替换信任链，重启后第二阶段修补引导并固化权限；涉及分区回读与写入时需您在管理器中确认授权，结束后可随时撤销。",
+                    color = P.sub, fontSize = 13.5.sp, lineHeight = 21.sp,
                 )
             }
         }

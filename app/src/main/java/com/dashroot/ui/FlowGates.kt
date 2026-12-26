@@ -14,10 +14,13 @@ import androidx.compose.runtime.setValue
 internal class FlowGates {
     var rebootConfirm by mutableStateOf(false)
     var managerGate by mutableStateOf(false)
+    var alreadyRootDialog by mutableStateOf(false)
     var checking by mutableStateOf(false)
     /** 原厂 vbmeta 已是 AOSP testkey 时置为 true，自动切换单阶段直通。 */
     var singleStage by mutableStateOf(false)
     var fastTrackNote by mutableStateOf("")
+    var fastTrackPendingAttempt by mutableStateOf("")
+    var fastTrackAcknowledgedAttempt by mutableStateOf("")
 
     /** 可选 KPM (KPatch-Next) 决策状态，统一由 FlowGates 托管不占 DashRootApp 寄存器。 */
     var kpmDecision by mutableStateOf(KpmDecision.UNDECIDED)
@@ -25,6 +28,11 @@ internal class FlowGates {
     /** KPM 三个后台步骤的统一实时进度（0..1），由 KpmStepObserver 驱动。 */
     var kpmProgress by mutableFloatStateOf(0f)
     var kpmRunning by mutableStateOf(false)
+
+    /** 「检查设备环境」判定的计划选用方案编号（`43499` / `98260`），以及是否需要动态插入「激活 Shizuku」步骤。 */
+    var plannedBackendCode by mutableStateOf("")
+    var needsShizuku by mutableStateOf(false)
+    var shizukuReady by mutableStateOf(false)
 
     // 各步骤 attempt IDs 统一托管在此，既省掉 DashRootApp 的 rememberSaveable 槽位，又自动随旋转保存。
     var backupAttempt by mutableStateOf("")
@@ -60,10 +68,16 @@ internal class FlowGates {
     fun clearAll() {
         rebootConfirm = false
         managerGate = false
+        alreadyRootDialog = false
         checking = false
         singleStage = false
         fastTrackNote = ""
+        fastTrackPendingAttempt = ""
+        fastTrackAcknowledgedAttempt = ""
         kpmDecision = KpmDecision.UNDECIDED
+        plannedBackendCode = ""
+        needsShizuku = false
+        shizukuReady = false
         clearAttempts()
     }
 
@@ -86,6 +100,11 @@ internal class FlowGates {
                     it.kpmPatchAttempt,
                     it.kpmResignAttempt,
                     it.kpmModuleAttempt,
+                    it.plannedBackendCode,
+                    it.needsShizuku,
+                    it.shizukuReady,
+                    it.fastTrackPendingAttempt,
+                    it.fastTrackAcknowledgedAttempt,
                 )
             },
             restore = { saved ->
@@ -105,6 +124,11 @@ internal class FlowGates {
                     kpmPatchAttempt = (saved.getOrNull(12) as? String).orEmpty()
                     kpmResignAttempt = (saved.getOrNull(13) as? String).orEmpty()
                     kpmModuleAttempt = (saved.getOrNull(14) as? String).orEmpty()
+                    plannedBackendCode = (saved.getOrNull(15) as? String).orEmpty()
+                    needsShizuku = (saved.getOrNull(16) as? Boolean) ?: false
+                    shizukuReady = (saved.getOrNull(17) as? Boolean) ?: false
+                    fastTrackPendingAttempt = (saved.getOrNull(18) as? String).orEmpty()
+                    fastTrackAcknowledgedAttempt = (saved.getOrNull(19) as? String).orEmpty()
                 }
             },
         )

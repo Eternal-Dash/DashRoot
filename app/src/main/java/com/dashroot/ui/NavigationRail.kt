@@ -46,6 +46,7 @@ private fun blend(a: Float, b: Float, t: Float) = a + (b - a) * t
 internal data class NavigationDestination(val label: String, @DrawableRes val lightIcon: Int, @DrawableRes val darkIcon: Int)
 internal val destinations = listOf(
     NavigationDestination("主页", R.drawable.ic_overview_light, R.drawable.ic_overview_dark),
+    NavigationDestination("更多", R.drawable.ic_more_light, R.drawable.ic_more_dark),
     NavigationDestination("日志", R.drawable.ic_logs_light, R.drawable.ic_logs_dark),
     NavigationDestination("设置", R.drawable.ic_settings_light, R.drawable.ic_settings_dark),
 )

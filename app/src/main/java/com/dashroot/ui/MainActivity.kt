@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.os.Build
 import android.os.Bundle
-import android.Manifest
 import android.content.pm.PackageManager
 import android.view.View
 import android.view.WindowInsetsController
@@ -12,32 +11,14 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,10 +38,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
@@ -71,9 +50,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.hypot
 
 class MainActivity : ComponentActivity() {
@@ -91,10 +67,35 @@ class MainActivity : ComponentActivity() {
         highRefresh.onAttachedToWindow()
     }
 
+    override fun onStart() {
+        super.onStart()
+        WirelessWindowTracker.onActivityStarted(this)
+    }
+
     override fun onResume() {
         super.onResume()
         highRefresh.onResume()
         WorkflowGuard.syncKeepAlive(this)
+        WirelessWindowTracker.onActivityResumed(this)
+    }
+
+    override fun onStop() {
+        WirelessWindowTracker.onActivityStopped(this)
+        super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode)
+        WirelessWindowTracker.onActivityMultiWindowChanged(this, isInMultiWindowMode)
+    }
+
+    override fun onMultiWindowModeChanged(
+        isInMultiWindowMode: Boolean,
+        newConfig: android.content.res.Configuration,
+    ) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        WirelessWindowTracker.onActivityMultiWindowChanged(this, isInMultiWindowMode)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -108,16 +109,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-internal data class Palette(val bg: Color, val card: Color, val ink: Color, val sub: Color, val line: Color, val soft: Color, val inverse: Color)
-internal val Light = Palette(Color(0xFFF3F3F1), Color.White, Color(0xFF181918), Color(0xFF656963), Color(0xFFE7E8E5), Color(0xFFF1F2EF), Color.White)
-internal val Dark = Palette(Color(0xFF111211), Color(0xFF202220), Color(0xFFF4F5F1), Color(0xFFA6AAA4), Color(0xFF383B38), Color(0xFF2B2D2B), Color(0xFF151615))
-internal val LocalPalette = staticCompositionLocalOf { Light }
-internal val P: Palette @Composable get() = LocalPalette.current
-
 // 设备检查、权限探针、提取、重签、修补、两次写分区与恢复都已接入；本文件只做状态机与派发。
-
-private enum class Page { OVERVIEW, LOG, SETTINGS, HELP, CREDITS, SUPPORT }
-private enum class HomeLink { CREDITS, ABOUT, SUPPORT }
 
 /** 主页「了解 DashRoot」的目标页；以后换成独立介绍页时只改这里。 */
 private const val ABOUT_PAGE_URL = "https://github.com/Eternal-Dash/DashRoot"
@@ -142,7 +134,8 @@ private object NoRippleIndication : IndicationNodeFactory {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null, onAppearanceChange: (Boolean) -> Unit = {}) {
-    var deviceInfo by remember { mutableStateOf(readDeviceFacts()) }
+    val context = LocalContext.current
+    var deviceInfo by remember { mutableStateOf(readDeviceFacts(context)) }
     val owner = LocalLifecycleOwner.current
     var resumeCount by remember { mutableIntStateOf(0) }
     DisposableEffect(owner) {
@@ -151,8 +144,10 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(resumeCount) {
-        val running = withContext(Dispatchers.IO) { readRunningSlot() }
-        deviceInfo = readDeviceFacts().copy(runningSlot = running.slot, slotDescription = running.description)
+        val (facts, running) = withContext(Dispatchers.IO) {
+            readDeviceFacts(context) to readRunningSlot()
+        }
+        deviceInfo = facts.copy(runningSlot = running.slot, slotDescription = running.description)
     }
     var taskSlotName by rememberSaveable { mutableStateOf("") }
     var taskNotice by remember { mutableStateOf<String?>(null) }
@@ -165,9 +160,9 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     var restoreConfirm by rememberSaveable { mutableStateOf(false) }
     val restoreRun by FactoryRestoreWorker.status.collectAsState()
     val restoreSummary = when {
-        restoreRun.running -> "正在恢复：" + restoreRun.message
+        restoreRun.running -> "正在还原：" + restoreRun.message
         restoreRun.message.isNotBlank() -> restoreRun.message
-        else -> "把 FactoryImage 的六个镜像写回当前运行槽(会先备份)"
+        else -> "还原流程前镜像，不保证为原厂"
     }
     val resignRun by ResignWorker.status.collectAsState()
     val writeRun by FirstWriteWorker.status.collectAsState()
@@ -206,7 +201,6 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     var guideJob by remember { mutableStateOf<Job?>(null) }
     var guideTopLeft by remember { mutableStateOf(Offset.Zero) }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val exportLogs = rememberJournalExporter()
     var unsupportedOrigin by remember { mutableStateOf(Offset.Zero) }
     var unsupportedDialog by remember { mutableIntStateOf(0) }
@@ -222,7 +216,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     var detailName by rememberSaveable { mutableStateOf<String?>(null) }
     val detail = detailName?.let { name -> Page.entries.firstOrNull { it.name == name } }
     val creditsTransition = remember { CreditsTransition(detail == Page.CREDITS) }
-    val order = journeySteps(flow, gates.singleStage, gates.kpmEnabled)
+    val order = journeySteps(flow, gates.singleStage, gates.kpmEnabled, gates.needsShizuku)
     val currentStep = order.getOrNull(progress)
     val requestStepStorage = rememberWorkspacePermissionRequest { granted ->
         if (stepState == "WAIT_STORAGE") {
@@ -279,6 +273,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             StageProgress.consumeStageOne(context)
             gates.singleStage = false
             gates.fastTrackNote = ""
+            gates.fastTrackPendingAttempt = ""
             flowName = Flow.PREPARE2.name
             pageName = Page.OVERVIEW.name
             taskSlotName = writtenStageOneSlot?.label
@@ -327,6 +322,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             }
             taskSlotName = running.slot.label
             StageProgress.consumeStageTwo(context)
+            SupportPromptStore.markRootCompletedAfterReboot(context)
             JournalQueue.enqueue(context) {
                 it.finish(if (gates.singleStage) "单阶段快速固化已完成并重启，任务结束。" else "第二阶段已完成并重启，任务结束。")
             }
@@ -402,7 +398,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             } else {
                 parsedDecision
             }
-            progress = restoreStepIndex(restoredFlow, checkpoint.stepKey, checkpoint.step, gates.singleStage, gates.kpmEnabled)
+            progress = restoreStepIndex(restoredFlow, checkpoint.stepKey, checkpoint.step, gates.singleStage, gates.kpmEnabled, gates.needsShizuku)
             taskSlotName = checkpoint.runningSlot.orEmpty()
             gates.backupAttempt = checkpoint.backupAttemptId.orEmpty()
             gates.rootAttempt = checkpoint.rootAttemptId.orEmpty()
@@ -416,16 +412,13 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             gates.writeFinalAttempt = checkpoint.writeFinalAttemptId.orEmpty()
             operationMessage = if (BootSlot.parse(taskSlotName) == null) "旧检查点没有起始槽标签，请退出此任务后重新开始。" else "请确认设备状态后继续。"
             pageName = Page.OVERVIEW.name; stepState = "READY"; gateActive = false; gatePassed = false; prepared = false; stageTwoRootOk = false; returnStep = null
-            val restoredStep = journeySteps(restoredFlow, gates.singleStage, gates.kpmEnabled).getOrNull(progress)
+            val restoredStep = journeySteps(restoredFlow, gates.singleStage, gates.kpmEnabled, gates.needsShizuku).getOrNull(progress)
             if (restoredFlow == Flow.RUN1 && restoredStep == JourneyStep.EXPORT && backupRun.taskId == gates.backupAttempt && gates.backupAttempt.isNotBlank()) {
                 stepState = if (backupRun.running) "RUNNING" else if (backupRun.succeeded) "DONE" else "READY"
                 if (backupRun.succeeded) {
-                    gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
-                        backupRun.fastTrackAosp,
-                        deviceInfo.zuxosVersion,
-                        Build.VERSION.RELEASE,
-                    )
-                    gates.fastTrackNote = backupRun.trustSummary
+                    gates.applySuccessfulExport(backupRun, deviceInfo.zuxosVersion)
+                } else {
+                    gates.fastTrackPendingAttempt = ""
                 }
             }
             if (restoredFlow == Flow.RUN1 && restoredStep == JourneyStep.WRITE_FIRST && gates.writeAttempt.isNotBlank()) {
@@ -485,16 +478,12 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             }
             if (stepState == "RUNNING" && activeWorkerSucceeded) {
                 if (currentStep == JourneyStep.EXPORT) {
-                    gates.singleStage = BuildRoutePolicy.isSingleStageAllowed(
-                        backupRun.fastTrackAosp,
-                        deviceInfo.zuxosVersion,
-                        Build.VERSION.RELEASE,
-                    )
-                    gates.fastTrackNote = backupRun.trustSummary
+                    gates.applySuccessfulExport(backupRun, deviceInfo.zuxosVersion)
                 }
                 if (currentStep == JourneyStep.PREPARATION) prepared = true
                 stepState = "DONE"
             } else if ((stepState == "RUNNING" && !activeWorkerRunning) || (stepState == "WAIT_AUTH" && !gateActive)) {
+                if (currentStep == JourneyStep.EXPORT) gates.fastTrackPendingAttempt = ""
                 stepState = "READY"
             }
         }
@@ -576,6 +565,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         pendingGuardStart = false
         FactoryBackupWorker.cancel()
         TempSessionWorker.cancel()
+        WirelessAdbEngine.exitPairingScreen(context)
         ResignWorker.cancel()
         FactoryRestoreWorker.cancel()
         FirstWriteWorker.cancel()
@@ -658,6 +648,14 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 // 查询期间若用户切换了管理器或离开了选择页，丢弃过期检查结果，防止用 A 的结果放行 B。
                 if (flowName != Flow.SELECT.name || supportedManager(manager) != spec.legacyKey) return@launch
                 when {
+                    DebugBypassPrefs.isEnabled(context) -> {
+                        if (inspection.requiresGate) {
+                            JournalQueue.enqueue(context) {
+                                it.append("调试模式已开启：跳过管理器前置拦截(${inspection.installedDisplay})", "MANAGER_CHECK")
+                            }
+                        }
+                        transitionGuide { advance(FlowEvent.NEXT) }
+                    }
                     inspection.requiresGate -> gates.managerGate = true
                     else -> {
                         if (inspection.status == ManagerInstallStatus.QUERY_RESTRICTED) {
@@ -671,8 +669,24 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     }
     fun startStage() = transitionGuide {
         if (flow == Flow.PREPARE1) {
-            gates.singleStage = BuildRoutePolicy.isVersionEligible(deviceInfo.zuxosVersion, Build.VERSION.RELEASE)
+            // 废除版本号预判：统一由提取原厂 6 分区镜像后的 9 道密码学探针动态决定单/双阶段；
+            // 「计划选用(43499/98260)」与 Shizuku 条件插轨在「检查设备环境」步骤点击检查时触发。
+            gates.singleStage = false
             gates.fastTrackNote = ""
+            gates.fastTrackPendingAttempt = ""
+            gates.plannedBackendCode = ""
+            gates.needsShizuku = false
+            gates.shizukuReady = false
+            WirelessAdbEngine.exitPairingScreen(context)
+        } else if (flow == Flow.PREPARE2) {
+            // 第二阶段重启后：若当前方案仍为 98260 / Re98260，自动在临时 Root 前带入 Shizuku 激活步骤（支持静默 0 交互直连）。
+            val check = SessionProfileCatalog.evaluateDevicePreflight(
+                context,
+                ManagerCatalog.findById(manager) ?: ManagerCatalog.default,
+            )
+            gates.plannedBackendCode = check.planCode
+            gates.needsShizuku = check.needsShizuku
+            gates.shizukuReady = WirelessAdbEngine.status.value.ready
         }
         gates.kpmDecision = KpmDecision.UNDECIDED
         gates.clearKpmAttempts()
@@ -711,6 +725,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             if (currentStep == JourneyStep.PREPARATION) gates.rootAttempt = UUID.randomUUID().toString()
             if (currentStep == JourneyStep.EXPORT && gatePassed) {
                 gates.fastTrackNote = ""
+                gates.fastTrackPendingAttempt = ""
                 gates.backupAttempt = UUID.randomUUID().toString()
             }
             if (currentStep == JourneyStep.RESIGN_IMAGE) gates.resignAttempt = UUID.randomUUID().toString()
@@ -743,8 +758,9 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     fun beginGuide(origin: Offset) {
         if (flow != Flow.HOME || guideTransitioning || startingTask) return
         startingTask = true
-        gates.singleStage = BuildRoutePolicy.isVersionEligible(deviceInfo.zuxosVersion, Build.VERSION.RELEASE)
+        gates.singleStage = false
         gates.fastTrackNote = ""
+        gates.fastTrackPendingAttempt = ""
         manager = ManagerCatalog.default.legacyKey
         guideOrigin = origin
         pendingGuardStart = true
@@ -753,11 +769,13 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { StageProgress.clearAll(context) }
-                val running = withContext(Dispatchers.IO) { readRunningSlot() }
-                deviceInfo = readDeviceFacts().copy(runningSlot = running.slot, slotDescription = running.description)
-                gates.singleStage = BuildRoutePolicy.isVersionEligible(deviceInfo.zuxosVersion, Build.VERSION.RELEASE)
-                if (!deviceInfo.matchesPlannedRange) {
-                    taskNotice = "当前设备未通过适配检查。支持联想拯救者 Y700 四代(TB322FC)的 Android 15 全系正式版(ZUXOS 1.1.10.043 ~ 1.1.11.263)及 Android 16 全系正式版(ZUXOS 1.5.10.004 ~ 1.5.10.358)。您仍可查看设备信息和导出日志。"
+                val (facts, running) = withContext(Dispatchers.IO) {
+                    readDeviceFacts(context) to readRunningSlot()
+                }
+                deviceInfo = facts.copy(runningSlot = running.slot, slotDescription = running.description)
+                gates.singleStage = false
+                if (!deviceInfo.matchesPlannedRange && !DebugBypassPrefs.isEnabled(context)) {
+                    taskNotice = "当前设备底层硬件未识别为拯救者 Y700 四代(TB322FC)，已暂停构建。您仍可查看设备信息、配置扩展后端或导出日志。"
                     return@launch
                 }
                 if (running.slot == null) { taskSlotName = ""; taskNotice = running.description; return@launch }
@@ -782,11 +800,20 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     LaunchedEffect(initialized, flow, progress, stepState, confirmReset, gateActive, recovery) {
         if (initialized && recovery == null && !confirmReset && !gateActive && stepState == "RUNNING" && (flow == Flow.RUN1 || flow == Flow.RUN2)) {
             try {
-                val running = withContext(Dispatchers.IO) { readRunningSlot() }
-                deviceInfo = readDeviceFacts().copy(runningSlot = running.slot, slotDescription = running.description)
+                val (facts, running) = withContext(Dispatchers.IO) {
+                    readDeviceFacts(context) to readRunningSlot()
+                }
+                deviceInfo = facts.copy(runningSlot = running.slot, slotDescription = running.description)
+                if (taskSlotName.isBlank() && running.slot != null) {
+                    taskSlotName = running.slot.label
+                }
                 val taggedSlot = BootSlot.parse(taskSlotName)
                 slotPauseReason(taggedSlot, running.slot)?.let { throw IllegalStateException(it) }
-                check(deviceInfo.matchesPlannedRange && deviceInfo.zuxosVersion == version) { "设备型号或系统版本与任务不一致，任务已暂停。" }
+                if (!DebugBypassPrefs.isEnabled(context)) {
+                    check(deviceInfo.matchesPlannedRange && (deviceInfo.zuxosVersion ?: "未检测到") == version) {
+                        "设备型号或系统版本与任务不一致，任务已暂停。"
+                    }
+                }
                 val step = checkNotNull(currentStep)
                 if (step == JourneyStep.EXPORT && backupRun.running && backupRun.taskId == gates.backupAttempt) return@LaunchedEffect
                 if (step == JourneyStep.PREPARATION && rootRun.running && rootRun.taskId == gates.rootAttempt) return@LaunchedEffect
@@ -799,8 +826,10 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 if (step == JourneyStep.PROCESS_IMAGE && finalRun.running && finalRun.taskId == gates.finalAttempt) return@LaunchedEffect
                 if (step == JourneyStep.WRITE_FINAL && finalWriteRun.running && finalWriteRun.taskId == gates.writeFinalAttempt) return@LaunchedEffect
                 val power = readPower(context)
-                if (step == JourneyStep.WRITE_FIRST || step == JourneyStep.WRITE_FINAL) power.modificationPause?.let { error(it) }
-                val earlier = requiredEarlierStep(flow, step, prepared, gatePassed, gates.singleStage, gates.kpmEnabled)
+                if ((step == JourneyStep.WRITE_FIRST || step == JourneyStep.WRITE_FINAL) && !DebugBypassPrefs.isEnabled(context)) {
+                    power.modificationPause?.let { error(it) }
+                }
+                val earlier = requiredEarlierStep(flow, step, prepared, gatePassed, gates.singleStage, gates.kpmEnabled, gates.needsShizuku)
                 if (earlier != null) {
                     returnStep = step.name
                     progress = order.indexOf(earlier)
@@ -815,7 +844,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                     return@LaunchedEffect
                 }
                 // 第二阶段没有授权页：这里静默验一次 su，没 root 就停下，不弹任何授权界面。
-                if (flow == Flow.RUN2 && step != JourneyStep.PREPARATION && !stageTwoRootOk) {
+                if (flow == Flow.RUN2 && step != JourneyStep.PREPARATION && step != JourneyStep.SHIZUKU_ACTIVATE && !stageTwoRootOk) {
                     if (checkActualRoot() != RootCheck.GRANTED) {
                         throw IllegalStateException("本阶段没有检测到可用的 Root 权限，请回到上一步重新获取临时 Root。")
                     }
@@ -824,9 +853,32 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 }
                 when (step) {
                     JourneyStep.DEVICE -> {
-                        withContext(Dispatchers.IO) { WorkspacePaths.prepare(context) }
-                        operationMessage = "设备、版本、运行槽和工作目录已核对。电源：${power.label}。"
-                        stepState = "DONE"
+                        val preflight = withContext(Dispatchers.IO) {
+                            WorkspacePaths.prepare(context)
+                            SessionProfileCatalog.evaluateDevicePreflight(
+                                context,
+                                ManagerCatalog.findById(manager) ?: ManagerCatalog.default,
+                            )
+                        }
+                        gates.plannedBackendCode = preflight.planCode
+                        gates.needsShizuku = preflight.needsShizuku
+                        if (!preflight.ok) {
+                            operationMessage = preflight.errorMessage
+                            stepState = "FAILED"
+                        } else {
+                            operationMessage = "设备与工作目录已核对：${preflight.summary}。电源：${power.label}。"
+                            stepState = "DONE"
+                        }
+                    }
+                    JourneyStep.SHIZUKU_ACTIVATE -> {
+                        if (!isDeveloperOptionsEnabled(context)) {
+                            WirelessAdbEngine.showDeveloperOptionsGuide()
+                            operationMessage = ""
+                            stepState = "READY"
+                        } else {
+                            WirelessAdbEngine.startActivation(context, autoSplitScreen = true)
+                            operationMessage = "正在拉起内置无线调试通道…"
+                        }
                     }
                     JourneyStep.PREPARATION -> {
                         // 同一次开机只赌一次：布局类失败（W1 未落地 / 被系统杀）之后必须先重启，
@@ -958,6 +1010,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
+                if (currentStep == JourneyStep.EXPORT) gates.fastTrackPendingAttempt = ""
                 operationMessage = failure.message ?: "设备检查失败，请重试。"
                 JournalQueue.enqueue(context) { it.append(operationMessage, "PAUSED") }
                 stepState = "FAILED"
@@ -969,20 +1022,13 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             operationMessage = backupRun.message
             if (stepState == "RUNNING" && !backupRun.running) {
                 if (backupRun.succeeded) {
-                    val wasSingle = gates.singleStage
-                    val verifiedSingle = BuildRoutePolicy.isSingleStageAllowed(
-                        backupRun.fastTrackAosp,
-                        deviceInfo.zuxosVersion,
-                        Build.VERSION.RELEASE,
-                    )
-                    gates.singleStage = verifiedSingle
-                    gates.fastTrackNote = backupRun.trustSummary
-                    if (wasSingle && !verifiedSingle) {
+                    if (gates.applySuccessfulExport(backupRun, deviceInfo.zuxosVersion).revertedToTwoStages) {
                         infoNotice = "已提取原厂镜像，但检测到当前 vbmeta 未采用原厂 AOSP 签名，为保证安全已自动切换为标准两阶段流程。"
                     }
                     stepState = "DONE"
                 } else {
                     gates.fastTrackNote = ""
+                    gates.fastTrackPendingAttempt = ""
                     stepState = "FAILED"
                 }
             }
@@ -1032,7 +1078,14 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             rootRun.taskId == gates.rootAttempt && gates.rootAttempt.isNotBlank()) {
             operationMessage = rootRun.message
             if (stepState == "RUNNING" && !rootRun.running) {
-                if (rootRun.succeeded) {
+                if (rootRun.alreadyRoot && !DebugBypassPrefs.isEnabled(context)) {
+                    prepared = false
+                    stepState = "FAILED"
+                    gates.alreadyRootDialog = true
+                    JournalQueue.enqueue(context) {
+                        it.append("检测到已有 Root 环境，已阻止继续构建并提示前往「更多」", "ROOT_BLOCKED")
+                    }
+                } else if (rootRun.succeeded || (rootRun.alreadyRoot && DebugBypassPrefs.isEnabled(context))) {
                     prepared = true
                     stepState = "DONE"
                     // 这里不再自动跳转任何界面：拿到临时 Root 后停在授权页，等用户自己点「跳转至KSU」。
@@ -1055,6 +1108,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
             val reason = slotPauseReason(BootSlot.parse(taskSlotName), running.slot)
             if (reason != null) {
                 FactoryBackupWorker.cancel()
+                gates.fastTrackPendingAttempt = ""
                 gateActive = false; gatePassed = false; prepared = false
                 operationMessage = reason
                 stepState = "FAILED"
@@ -1071,6 +1125,19 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         onMessage = { operationMessage = it },
         onState = { stepState = it },
     )
+    WirelessAdbStepObserver(
+        active = initialized && recovery == null && currentStep == JourneyStep.SHIZUKU_ACTIVATE && stepState != "DONE",
+        stepState = stepState,
+        onReady = { msg ->
+            gates.shizukuReady = true
+            operationMessage = msg
+            stepState = "DONE"
+        },
+        onBackToReady = {
+            operationMessage = ""
+            stepState = "READY"
+        },
+    )
     val homeRebootEnabled = initialized && recovery == null && !startingTask &&
         !restoreRun.running && !backupRun.running && !rootRun.running && !resignRun.running &&
         !writeRun.running && !patchRun.running && !gates.kpmRunning && !finalRun.running && !finalWriteRun.running
@@ -1080,7 +1147,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
         onSurface = palette.ink, onSurfaceVariant = palette.sub, surfaceContainerHigh = palette.card,
     )
     CompositionLocalProvider(LocalPalette provides palette, LocalIndication provides NoRippleIndication, LocalRippleConfiguration provides null) {
-        MaterialTheme(colorScheme = materialColors) {
+        MaterialTheme(colorScheme = materialColors, typography = DashRootFonts.typography) {
             val inGuide = flow != Flow.HOME
             Surface(color = palette.bg, modifier = Modifier.fillMaxSize()) {
                 BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -1090,8 +1157,12 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                             selected, dark, wide, logEntries, deviceInfo, exportLogs,
                             start = { origin ->
                                 if (!homeRebootPending) {
-                                    if (deviceInfo.matchesPlannedRange) beginGuide(origin)
-                                    else { unsupportedOrigin = origin; unsupportedDialog = 1 }
+                                    when {
+                                        deviceInfo.matchesPlannedRange || DebugBypassPrefs.isEnabled(context) -> beginGuide(origin)
+                                        deviceInfo.unmatchedPortedRom -> { unsupportedOrigin = origin; unsupportedDialog = 4 }
+                                        deviceInfo.suspectedPortedTarget -> { unsupportedOrigin = origin; unsupportedDialog = 3 }
+                                        else -> { unsupportedOrigin = origin; unsupportedDialog = 1 }
+                                    }
                                 }
                             },
                             onHomeLink = { link ->
@@ -1106,6 +1177,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                             },
                             onOpenAbout = { detailName = Page.HELP.name },
                             onOpenSupport = { detailName = Page.SUPPORT.name },
+                            onOpenBackendConfig = { detailName = Page.BACKEND_CONFIG.name },
                             setDark = onAppearanceChange,
                             reset = { confirmReset = true },
                             restoreSummary = restoreSummary,
@@ -1129,6 +1201,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                     if (!inGuide || (guideTransitioning && revealFromHome)) {
                         if (detail == Page.SUPPORT && !inGuide) {
                             SupportDevScreen(
+                                device = deviceInfo,
+                                onBack = { detailName = null },
+                            )
+                        } else if (detail == Page.BACKEND_CONFIG && !inGuide) {
+                            BackendConfigScreen(
                                 device = deviceInfo,
                                 onBack = { detailName = null },
                             )
@@ -1242,6 +1319,8 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                                         finalRootState = finalRootState,
                                         singleStage = gates.singleStage,
                                         kpmDecision = gates.kpmDecision,
+                                        plannedBackendCode = gates.plannedBackendCode,
+                                        needsShizuku = gates.needsShizuku,
                                         onKpmDecision = { decision ->
                                             if (currentStep == JourneyStep.KPM_PREPARE && stepState != "RUNNING") {
                                                 val previous = gates.kpmDecision
@@ -1274,7 +1353,7 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                     if (!initialized) Box(Modifier.fillMaxSize().background(P.bg).clickable { }, contentAlignment = Alignment.Center) { CircularProgressIndicator(color = P.ink) }
                 }
             }
-            if (initialized && recovery == null && preparationSatisfied(flow, prepared, gates.singleStage) && gateActive && currentStep == JourneyStep.APP_GRANT && (flow == Flow.RUN1 || flow == Flow.RUN2)) {
+            if (initialized && recovery == null && preparationSatisfied(flow, prepared, gates.singleStage, gates.kpmEnabled, gates.needsShizuku) && gateActive && currentStep == JourneyStep.APP_GRANT && (flow == Flow.RUN1 || flow == Flow.RUN2)) {
                 AuthorizationGate(manager, if (flow == Flow.RUN1) 1 else 2, guideDark,
                     onAuthorized = {
                         // Run in the dialog's effect so leaving this gate cancels the final check.
@@ -1286,15 +1365,11 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                     }, onExit = ::reset)
             }
             recovery?.let { pending ->
-                AlertDialog(onDismissRequest = { }, modifier = Modifier.dialogEnter(), containerColor = P.card, titleContentColor = P.ink, textContentColor = P.sub,
-                    title = { Text(if (pending.interrupted) "已恢复上次进度" else "返回上次进度") },
-                    text = { Text(when {
-                        pending.restartedDevice -> "系统开机计数已增加，设备已经重启。将从原检查点重新核对当前槽位和授权。"
-                        pending.interrupted -> "上次流程未正常结束，已返回最近检查点。请确认后继续，授权检测不会自动执行。"
-                        else -> "已返回最近检查点。请确认后继续，授权检测不会自动执行。"
-                    }) },
-                    dismissButton = { TextButton(onClick = { recovery = null; reset() }) { Text("退出流程", color = P.sub) } },
-                    confirmButton = { TextButton(onClick = { recovery = null; startGuard() }) { Text("继续", color = P.ink) } })
+                RecoveryCheckpointDialog(
+                    pending = pending,
+                    onExit = { recovery = null; reset() },
+                    onContinue = { recovery = null; startGuard() },
+                )
             }
             taskNotice?.let { message ->
                 AlertDialog(onDismissRequest = { taskNotice = null }, modifier = Modifier.dialogEnter(), title = { Text("任务已暂停") },
@@ -1311,18 +1386,29 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                     onDismissRequest = { restoreConfirm = false },
                     modifier = Modifier.dialogEnter(),
                     containerColor = palette.card, titleContentColor = palette.ink, textContentColor = palette.sub,
-                    title = { Text("恢复原厂镜像？") },
-                    text = { Text("将把 TempFiles/FactoryImage 里的六个镜像写回当前运行槽的分区，并先把现有分区备份到 TempFiles/Backup。写入会覆盖分区内容，过程中不要断电或退出应用。") },
+                    title = { Text("还原流程前的镜像？") },
+                    text = { Text("将把 TempFiles/FactoryImage 里的六个镜像写回当前运行槽，并先备份现有分区。还原结果取决于流程开始前的镜像状态，不保证一定是原厂；写入期间切勿断电或退出应用。") },
                     dismissButton = { TextButton(onClick = { restoreConfirm = false }) { Text("取消", color = palette.sub) } },
                     confirmButton = {
                         TextButton(onClick = {
                             restoreConfirm = false
                             startGuard()
                             FactoryRestoreWorker.start(context)
-                        }) { Text("开始恢复", color = palette.ink) }
+                        }) { Text("开始还原", color = palette.ink) }
                     })
             }
             if (unknownCheckpoint) AlertDialog(onDismissRequest = { unknownCheckpoint = false }, modifier = Modifier.dialogEnter(), title = { Text("已返回安全步骤") }, text = { Text("上次保存的页面无法识别，已返回阶段准备页。") }, confirmButton = { TextButton(onClick = { unknownCheckpoint = false }) { Text("知道了") } })
+            SingleStageNoticeDialog(
+                visible = initialized && recovery == null && !confirmReset && taskNotice == null &&
+                    flow == Flow.RUN1 && currentStep == JourneyStep.EXPORT && stepState == "DONE" &&
+                    gates.singleStage && gates.fastTrackPendingAttempt.isNotBlank() &&
+                    gates.fastTrackPendingAttempt == gates.backupAttempt,
+                trustSummary = gates.fastTrackNote,
+                onAcknowledge = {
+                    gates.fastTrackAcknowledgedAttempt = gates.fastTrackPendingAttempt
+                    gates.fastTrackPendingAttempt = ""
+                },
+            )
             RebootConfirmDialog(
                 visible = gates.rebootConfirm,
                 stageOne = flow == Flow.RESTART1,
@@ -1330,6 +1416,15 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                 kpmEnabled = gates.kpmEnabled,
                 onDismiss = { gates.rebootConfirm = false },
                 onConfirm = { gates.rebootConfirm = false; rebootNow() },
+            )
+            AlreadyRootedGuardDialog(
+                visible = gates.alreadyRootDialog,
+                onDismiss = { gates.alreadyRootDialog = false },
+                onGoMore = {
+                    gates.alreadyRootDialog = false
+                    reset()
+                    pageName = Page.MORE.name
+                },
             )
             if (rootRebootGate) {
                 RootRebootGateDialog(
@@ -1350,115 +1445,90 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
                     onDismiss = { gates.managerGate = false },
                 )
             }
-            if (confirmReset) {
-                val fromSettings = flow == Flow.HOME
-                AlertDialog(
-                    onDismissRequest = { confirmReset = false },
-                    modifier = Modifier.dialogEnter(),
-                    containerColor = P.card,
-                    titleContentColor = P.ink,
-                    textContentColor = P.sub,
-                    title = { Text(if (fromSettings) "重置流程状态？" else "退出当前流程？") },
-                    text = {
-                        Text(
-                            if (fromSettings) "将清除残留的任务进度并停止仍在运行的后台操作，已保存的镜像与日志会保留。"
-                            else "将结束当前任务并返回主页，正在进行的步骤会停止；已保存的镜像与日志会保留。"
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { confirmReset = false; reset() }) {
-                            Text(if (fromSettings) "确认重置" else "退出并返回主页", color = P.ink)
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { confirmReset = false }) {
-                            Text(if (fromSettings) "取消" else "继续流程", color = P.sub)
-                        }
-                    },
-                )
-            }
+            ExitFlowConfirmDialog(
+                visible = confirmReset,
+                fromSettings = flow == Flow.HOME,
+                flow = flow,
+                currentStep = currentStep,
+                stepState = stepState,
+                onDismiss = { confirmReset = false },
+                onConfirm = { confirmReset = false; reset() },
+            )
+            SupportPromptHost(
+                canShowNow = homeRebootEnabled &&
+                    flow == Flow.HOME &&
+                    detail == null &&
+                    !confirmReset &&
+                    !restoreConfirm &&
+                    unsupportedDialog == 0 &&
+                    !deviceInfo.unmatchedPortedRom &&
+                    taskNotice == null &&
+                    infoNotice == null &&
+                    !gates.alreadyRootDialog &&
+                    !gates.rebootConfirm &&
+                    !LocalContinuitySessionActive.current,
+                onGoSupport = { detailName = Page.SUPPORT.name },
+            )
+            UnmatchedPortedRomDialogHost(
+                canAutoTrigger = initialized &&
+                    recovery == null &&
+                    flow == Flow.HOME &&
+                    detail == null &&
+                    deviceInfo.unmatchedPortedRom &&
+                    !DebugBypassPrefs.isEnabled(context) &&
+                    !confirmReset &&
+                    !restoreConfirm &&
+                    taskNotice == null &&
+                    infoNotice == null &&
+                    unsupportedDialog == 0,
+                manualVisible = unsupportedDialog == 4,
+                device = deviceInfo,
+                onManualDismiss = { if (unsupportedDialog == 4) unsupportedDialog = 0 },
+                onGoMore = {
+                    unsupportedDialog = 0
+                    pageName = Page.MORE.name
+                },
+            )
+            PortedDeviceConfirmDialog(
+                visible = unsupportedDialog == 3,
+                device = deviceInfo,
+                onConfirmTarget = {
+                    unsupportedDialog = 0
+                    PortedTargetApprovalStore.approve(context)
+                    deviceInfo = deviceInfo.copy(
+                        name = "拯救者 Y700 四代",
+                        support = DeviceSupport.IN_PLANNED_RANGE,
+                        suspectedPortedTarget = false,
+                        confirmedPortedTarget = true,
+                    )
+                    beginGuide(unsupportedOrigin)
+                },
+                onRejectTarget = { unsupportedDialog = 0 },
+            )
             if (unsupportedDialog == 1) AlertDialog(onDismissRequest = { unsupportedDialog = 0 }, modifier = Modifier.dialogEnter(), title = { Text("设备兼容性未确认") },
-                text = { Text("本工具支持联想拯救者 Y700 四代(TB322FC)的 Android 15 全系正式版(ZUXOS 1.1.10.043 ~ 1.1.11.263)及 Android 16 全系正式版(ZUXOS 1.5.10.004 ~ 1.5.10.358)。部分非正式版可能兼容，但尚未经过充分验证；当前设备兼容性未确认，请先核对设备型号、系统版本和内核构建串。\n\n您执意继续吗？") },
+                text = { Text("本工具支持联想拯救者 Y700 四代(TB322FC)的原厂 Android 15 / 16 / 17 系统及部分已收录 Profile 的第三方移植 ROM。当前设备兼容性未确认，请先核对设备型号、系统版本和内核构建串。\n\n您确认本机为拯救者 Y700 第四代并继续吗？") },
                 dismissButton = { TextButton(onClick = { unsupportedDialog = 0 }) { Text("否") } },
                 confirmButton = { TextButton(onClick = { unsupportedDialog = 2 }) { Text("是") } })
             if (unsupportedDialog == 2) AlertDialog(onDismissRequest = { unsupportedDialog = 0 }, modifier = Modifier.dialogEnter(), title = { Text("继续前请确认") },
-                text = { Text("接下来的步骤将获取临时 Root、写入分区镜像并重启设备。授权检测会调用 su，请自行确认设备和授权风险。") },
+                text = { Text("接下来的步骤将获取临时 Root、写入分区镜像并重启设备。确认后将记住本机为拯救者 Y700 第四代，请自行确认设备和授权风险。") },
                 dismissButton = { TextButton(onClick = { unsupportedDialog = 0 }) { Text("否") } },
-                confirmButton = { TextButton(onClick = { unsupportedDialog = 0; beginGuide(unsupportedOrigin) }) { Text("是，继续") } })
+                confirmButton = {
+                    TextButton(onClick = {
+                        unsupportedDialog = 0
+                        PortedTargetApprovalStore.approve(context)
+                        deviceInfo = deviceInfo.copy(
+                            name = "拯救者 Y700 四代",
+                            support = DeviceSupport.IN_PLANNED_RANGE,
+                            suspectedPortedTarget = false,
+                            confirmedPortedTarget = true,
+                        )
+                        beginGuide(unsupportedOrigin)
+                    }) { Text("是，继续") }
+                })
         }
     }
 }
 
-@Composable
-private fun MainContent(
-    page: Page,
-    dark: Boolean,
-    wide: Boolean,
-    logEntries: List<WorkflowLogEntry>,
-    device: DetectedDevice,
-    exportLogs: () -> Unit,
-    start: (Offset) -> Unit,
-    onHomeLink: (HomeLink) -> Unit,
-    setDark: (Boolean) -> Unit,
-    reset: () -> Unit,
-    restoreSummary: String,
-    onRestoreRequest: () -> Unit,
-    restoreRunning: Boolean = false,
-    rebootEnabled: Boolean = true,
-    onHomeReboot: suspend (HomeRebootMode) -> Boolean = { false },
-    creditsTransition: CreditsTransition? = null,
-    onOpenAbout: () -> Unit = {},
-    onOpenSupport: () -> Unit = {},
-    homeActive: Boolean = true,
-) {
-    if (page == Page.LOG) {
-        Logs(logEntries, exportLogs, wide)
-        return
-    }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(
-            Modifier.widthIn(max = 1050.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = if (wide) 38.dp else 20.dp, vertical = if (wide) 24.dp else 18.dp)
-        ) {
-            when (page) {
-                Page.OVERVIEW -> Home(device, start, onHomeLink, wide, rebootEnabled, onHomeReboot, creditsTransition, homeActive)
-                Page.SETTINGS -> SettingsScreen(
-                    dark = dark,
-                    setDark = setDark,
-                    reset = reset,
-                    restoreSummary = restoreSummary,
-                    restoreRunning = restoreRunning,
-                    onRestoreRequest = onRestoreRequest,
-                    onOpenAbout = onOpenAbout,
-                    onOpenSupport = onOpenSupport,
-                )
-                Page.HELP, Page.CREDITS, Page.SUPPORT -> Unit
-                Page.LOG -> Unit
-            }
-            Spacer(Modifier.height(28.dp))
-        }
-    }
-}
-
-/**
- * 主页公告位：版本更新说明、重大缺陷警告等。
- *
- * 没有公告时**完全不占位**（不预留空白），有公告时才插入这一条；
- * 以后要发公告，只要给 [notice] 传值即可。
- */
-@Composable
-private fun WarningBanner(notice: String? = null) {
-    if (notice == null) return
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(Color(0xFF151615))
-            .padding(horizontal = 17.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White))
-        Spacer(Modifier.width(10.dp))
-        Text(notice, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp)
-    }
-}
 @Composable private fun Heading(title: String, subtitle: String, detail: String? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(title, color = P.ink, fontSize = 30.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp, modifier = Modifier.weight(1f, fill = false))
@@ -1467,573 +1537,7 @@ private fun WarningBanner(notice: String? = null) {
     Spacer(Modifier.height(7.dp)); Text(subtitle, color = P.sub, fontSize = 14.sp, lineHeight = 22.sp)
 }
 @Composable private fun CardBox(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) { Column(modifier.clip(RoundedCornerShape(24.dp)).background(P.card).padding(22.dp), content = content) }
-@Composable
-private fun Primary(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) 0.965f else 1f,
-        animationSpec = WizardMotion.PressSpring,
-        label = "primary-btn-scale",
-    )
-    Box(
-        modifier.heightIn(min = 48.dp)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-                alpha = if (pressed) .84f else 1f
-            }
-            .clip(RoundedCornerShape(50)).background(P.ink)
-            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(label, color = P.inverse, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
 @Composable private fun Rule() { Spacer(Modifier.height(17.dp)); Box(Modifier.fillMaxWidth().height(1.dp).background(P.line)); Spacer(Modifier.height(17.dp)) }
-@Composable private fun Meta(label: String, value: String) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, color = P.sub, fontSize = 13.sp); Spacer(Modifier.width(14.dp)); Text(value, color = P.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.End) } }
-
-@Composable
-private fun Home(
-    device: DetectedDevice,
-    start: (Offset) -> Unit,
-    onLink: (HomeLink) -> Unit,
-    wide: Boolean,
-    rebootEnabled: Boolean,
-    onHomeReboot: suspend (HomeRebootMode) -> Boolean,
-    creditsTransition: CreditsTransition?,
-    active: Boolean,
-) {
-    // 与左侧栏的品牌标题对齐：主标题整体下移一档。
-    Spacer(Modifier.height(28.dp))
-    Row(
-        Modifier.fillMaxWidth().cascadeEnter(0, travelDp = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "DashRoot",
-            modifier = Modifier.weight(1f).semantics { heading() },
-            color = P.ink,
-            fontSize = 42.sp,
-            lineHeight = 49.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-1.4).sp,
-        )
-        HomePowerMenu(rebootEnabled, onHomeReboot)
-    }
-    Spacer(Modifier.height(10.dp))
-    Text(
-        "欢迎使用 DashRoot，确认无误后点击开始构建即可",
-        modifier = Modifier.cascadeEnter(0, travelDp = 12.dp),
-        color = P.sub,
-        fontSize = 15.sp,
-        lineHeight = 23.sp,
-    )
-    WarningBanner()
-    Spacer(Modifier.height(14.dp))
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (wide && maxWidth >= 720.dp) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Hero(Modifier.weight(1.18f).fillMaxHeight().cascadeEnter(1), device.matchesPlannedRange, active, start)
-                Device(Modifier.weight(1f).fillMaxHeight().cascadeEnter(2), device)
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Hero(Modifier.fillMaxWidth().cascadeEnter(1), device.matchesPlannedRange, active, start)
-                Device(Modifier.fillMaxWidth().cascadeEnter(2), device)
-            }
-        }
-    }
-    Spacer(Modifier.height(12.dp))
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HomeLinkCard("致谢", "开源项目与贡献者", R.drawable.ic_credits_light, R.drawable.ic_credits_dark, creditsTransition, Modifier.cascadeEnter(3)) {
-            onLink(HomeLink.CREDITS)
-        }
-        HomeLinkCard("了解 DashRoot", "在浏览器中打开项目主页", R.drawable.ic_info_light, R.drawable.ic_info_dark, null, Modifier.cascadeEnter(4)) { onLink(HomeLink.ABOUT) }
-        HomeLinkCard("支持开发", "查看项目支持渠道", R.drawable.ic_support_light, R.drawable.ic_support_dark, null, Modifier.cascadeEnter(5)) { onLink(HomeLink.SUPPORT) }
-    }
-}
-
-@Composable
-private fun HomeLinkCard(
-    title: String, summary: String, lightIcon: Int, darkIcon: Int, onClick: () -> Unit,
-) = HomeLinkCard(title, summary, lightIcon, darkIcon, credits = null, modifier = Modifier, onClick = onClick)
-
-@Composable
-private fun HomeLinkCard(
-    title: String, summary: String, lightIcon: Int, darkIcon: Int, credits: CreditsTransition?, modifier: Modifier = Modifier, onClick: () -> Unit,
-) {
-    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val dark = P.bg.red < 0.5f
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) .968f else 1f,
-        animationSpec = WizardMotion.PressSpring,
-        label = "home-card-press",
-    )
-    val arrowNudge by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) 5f else 0f,
-        animationSpec = WizardMotion.PressSpring,
-        label = "home-card-arrow",
-    )
-    val cardMotion = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }
-        .then(if (credits != null) Modifier.onGloballyPositioned { credits.cardBounds = it.boundsInRoot() } else Modifier)
-    val starMotion = if (credits != null) Modifier
-        .onGloballyPositioned { credits.starBounds = it.boundsInRoot() }
-        .graphicsLayer { alpha = if (credits.replacingSource) 0f else 1f } else Modifier
-    val titleMotion = if (credits != null) Modifier
-        .onGloballyPositioned { credits.titleBounds = it.boundsInRoot() }
-        .graphicsLayer { alpha = if (credits.replacingSource) 0f else 1f } else Modifier
-    val shape = RoundedCornerShape(18.dp)
-    Row(
-        modifier.fillMaxWidth().heightIn(min = 66.dp)
-            .then(cardMotion)
-            .clip(shape).background(if (pressed) P.soft else P.card)
-            .border(1.dp, P.line, shape)
-            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(13.dp)
-    ) {
-        Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(P.soft),
-            contentAlignment = Alignment.Center,
-        ) {
-            AssetIcon(if (dark) darkIcon else lightIcon, null, Modifier.size(21.dp).then(starMotion))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(title, titleMotion, color = P.ink, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(3.dp))
-            Text(summary, color = P.sub, fontSize = 12.sp, lineHeight = 17.sp)
-        }
-        AssetIcon(
-            if (dark) R.drawable.ic_forward_dark else R.drawable.ic_forward_light,
-            null,
-            Modifier.size(16.dp).graphicsLayer {
-                alpha = if (pressed) 1f else .68f
-                translationX = arrowNudge.dp.toPx()
-            },
-        )
-    }
-}
-
-@Composable
-private fun Hero(modifier: Modifier, supported: Boolean, active: Boolean, start: (Offset) -> Unit) {
-    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-    val animateAmbient = active && !reducedMotion
-    val darkTheme = P.bg.red < 0.5f
-    val statusIcon = when {
-        supported && darkTheme -> R.drawable.ic_hero_status_match_black
-        supported -> R.drawable.ic_hero_status_match_white
-        darkTheme -> R.drawable.ic_hero_status_unavailable_black
-        else -> R.drawable.ic_hero_status_unavailable_white
-    }
-    val orbitState = if (animateAmbient) {
-        val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "hero-orbit")
-        inf.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                animation = tween(22_000, easing = LinearEasing),
-                repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
-            ),
-            label = "hero-orbit-deg",
-        )
-    } else null
-    val pulseState = if (animateAmbient && supported) {
-        val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "hero-pulse")
-        inf.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                animation = tween(2200, easing = LinearEasing),
-                repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
-            ),
-            label = "hero-pulse-wave",
-        )
-    } else null
-
-    val inverseColor = P.inverse
-    val shape = RoundedCornerShape(26.dp)
-    Box(modifier.clip(shape).background(P.ink)) {
-        // 精密工业感背景轨道：围绕右下角徽标缓慢运转的极简黑白同心弧，状态仅在绘制阶段读取，零重组开销。
-        Canvas(Modifier.matchParentSize()) {
-            val orbit = orbitState?.value ?: 0f
-            val pivot = Offset(size.width - 36.dp.toPx(), size.height - 24.dp.toPx())
-            val strokeThin = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
-            val strokeArc = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = 1.25.dp.toPx(),
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-            )
-            val r1 = 84.dp.toPx()
-            val r2 = 132.dp.toPx()
-            val r3 = 186.dp.toPx()
-            drawCircle(inverseColor.copy(alpha = 0.06f), radius = r1, center = pivot, style = strokeThin)
-            drawCircle(inverseColor.copy(alpha = 0.045f), radius = r2, center = pivot, style = strokeThin)
-            drawCircle(inverseColor.copy(alpha = 0.03f), radius = r3, center = pivot, style = strokeThin)
-            drawArc(
-                color = inverseColor.copy(alpha = 0.14f),
-                startAngle = orbit,
-                sweepAngle = 72f,
-                useCenter = false,
-                topLeft = Offset(pivot.x - r2, pivot.y - r2),
-                size = androidx.compose.ui.geometry.Size(r2 * 2f, r2 * 2f),
-                style = strokeArc,
-            )
-            drawArc(
-                color = inverseColor.copy(alpha = 0.10f),
-                startAngle = -orbit * 0.7f + 160f,
-                sweepAngle = 54f,
-                useCenter = false,
-                topLeft = Offset(pivot.x - r3, pivot.y - r3),
-                size = androidx.compose.ui.geometry.Size(r3 * 2f, r3 * 2f),
-                style = strokeArc,
-            )
-        }
-        AssetIcon(
-            statusIcon,
-            if (supported) "设备标识匹配" else "设备兼容性未确认",
-            Modifier.align(Alignment.BottomEnd).offset(x = 20.dp, y = 26.dp).size(112.dp)
-        )
-        Column(Modifier.fillMaxWidth().padding(25.dp)) {
-            Text("让复杂步骤\n变得清晰。", color = P.inverse, fontSize = 29.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            Text("以此处作为起点，构建属于您的 Root。", color = P.inverse.copy(alpha = .72f), fontSize = 13.sp, lineHeight = 21.sp)
-            Spacer(Modifier.height(12.dp))
-            // 呼吸状态胶囊：一眼辨识设备是否已匹配。
-            Row(
-                Modifier
-                    .clip(CircleShape)
-                    .background(P.inverse.copy(alpha = 0.12f))
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Canvas(Modifier.size(10.dp)) {
-                    val c = Offset(size.width / 2f, size.height / 2f)
-                    val pulse = pulseState?.value
-                    if (supported && pulse != null) {
-                        drawCircle(
-                            color = inverseColor.copy(alpha = (1f - pulse) * 0.5f),
-                            radius = 2.6.dp.toPx() + 3.dp.toPx() * pulse,
-                            center = c,
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
-                        )
-                    }
-                    drawCircle(color = inverseColor.copy(alpha = if (supported) 0.92f else 0.55f), radius = 2.8.dp.toPx(), center = c)
-                }
-                Text(
-                    if (supported) "设备标识匹配" else "兼容性未确认",
-                    color = P.inverse.copy(alpha = .86f),
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Spacer(Modifier.height(16.dp))
-            Box(Modifier.fillMaxWidth().padding(end = 67.dp), contentAlignment = Alignment.CenterStart) {
-                HeroAction(supported, animateAmbient, start)
-            }
-        }
-    }
-}
-
-@Composable
-private fun HeroAction(supported: Boolean, animateAmbient: Boolean, start: (Offset) -> Unit) {
-    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    var origin by remember { mutableStateOf(Offset.Zero) }
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) 0.94f else 1f,
-        animationSpec = WizardMotion.PressSpring,
-        label = "hero-cta-scale",
-    )
-    val arrowNudge by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) 5f else 0f,
-        animationSpec = WizardMotion.PressSpring,
-        label = "hero-cta-arrow",
-    )
-    // 每 4.2 秒在按钮表面掠过一道极克制的单色流光，仅在绘制层读取，零重组开销。
-    val sheenState = if (supported && animateAmbient) {
-        val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "cta-sheen")
-        inf.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                animation = tween(4200, easing = LinearEasing),
-                repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
-            ),
-            label = "cta-sheen-t",
-        )
-    } else null
-    val sheenColor = P.ink.copy(alpha = 0.11f)
-    val isDark = P.bg.red < 0.5f
-
-    Row(
-        Modifier.onGloballyPositioned { origin = it.boundsInRoot().center }
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-                alpha = if (pressed) .88f else 1f
-            }
-            .clip(RoundedCornerShape(15.dp))
-            .background(if (supported) P.inverse else Color(0xFF626562))
-            .drawWithContent {
-                drawContent()
-                val sheen = sheenState?.value
-                if (supported && sheen != null && sheen < 0.24f) {
-                    val phase = sheen / 0.24f
-                    val band = size.width * 0.45f
-                    val x = -band + (size.width + band * 2f) * phase
-                    drawRect(
-                        brush = androidx.compose.ui.graphics.Brush.linearGradient(
-                            colors = listOf(Color.Transparent, sheenColor, Color.Transparent),
-                            start = Offset(x - band * 0.5f, 0f),
-                            end = Offset(x + band * 0.5f, size.height),
-                        ),
-                    )
-                }
-            }
-            .clickable(interactionSource = source, indication = null, role = Role.Button) {
-                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                start(origin)
-            }
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            if (supported) "开始构建" else "暂不支持",
-            modifier = Modifier.weight(1f, fill = false),
-            color = if (supported) P.ink else Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp
-        )
-        Spacer(Modifier.width(8.dp))
-        val icon = if (!supported) R.drawable.ic_prohibited_dark else if (isDark) R.drawable.ic_arrow_out_dark else R.drawable.ic_arrow_out_light
-        AssetIcon(icon, null, Modifier.size(16.dp).graphicsLayer { translationX = arrowNudge.dp.toPx() })
-    }
-}
-@Composable
-private fun Device(modifier: Modifier, device: DetectedDevice) {
-    val isDark = P.bg.red < 0.5f
-    val shape = RoundedCornerShape(24.dp)
-    Column(
-        modifier
-            .clip(shape)
-            .background(P.card)
-            .border(1.dp, P.line, shape)
-            .padding(22.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(43.dp).clip(RoundedCornerShape(14.dp)).background(P.soft), contentAlignment = Alignment.Center) {
-                AssetIcon(if (isDark) R.drawable.ic_device_dark else R.drawable.ic_device_light, null, Modifier.size(25.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("当前设备", color = P.sub, fontSize = 11.sp)
-                Text(device.name, color = P.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            }
-            device.runningSlot?.let { slot ->
-                Row(
-                    Modifier
-                        .clip(CircleShape)
-                        .background(P.soft)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(P.ink))
-                    Text("${slot.label} 槽", color = P.ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(P.line))
-        Spacer(Modifier.height(14.dp))
-        Meta("型号", device.model + (device.runningSlot?.let { " · ${it.label} 槽" } ?: " · 槽位待确认"))
-        Spacer(Modifier.height(10.dp))
-        Meta("系统", device.system)
-        Spacer(Modifier.height(10.dp))
-        Meta("内核", shortKernelRelease(device.kernelRelease))
-        Spacer(Modifier.height(10.dp))
-        Meta("设备状态", when (device.support) {
-            DeviceSupport.IN_PLANNED_RANGE -> "标识匹配 · 支持范围内"
-            DeviceSupport.OUTSIDE_PLANNED_RANGE -> "未通过适配检查"
-            DeviceSupport.UNDETERMINED -> "未检测到"
-        })
-    }
-}
-@Composable private fun SectionTitle(title: String, aside: String = "") { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text(title, color = P.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold); Text(aside, color = P.sub, fontSize = 11.sp) } }
-@Composable
-private fun Logs(entries: List<WorkflowLogEntry>, exportLogs: () -> Unit, wide: Boolean) {
-    val recent = remember(entries) { entries.asReversed() }
-    val formatter = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
-    val topShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    val bottomShape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
-    val sidePadding = if (wide) 38.dp else 20.dp
-    val verticalPadding = if (wide) 30.dp else 24.dp
-    Box(Modifier.fillMaxSize().padding(horizontal = sidePadding), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
-            modifier = Modifier.widthIn(max = 1050.dp).fillMaxSize(),
-            contentPadding = PaddingValues(top = verticalPadding, bottom = verticalPadding + 38.dp)
-        ) {
-            item(key = "heading") {
-                Heading("日志", "所有步骤的日志都写在 TempFiles/Log；导出是把该目录只读打包成 ZIP，不改动原件。")
-                Spacer(Modifier.height(20.dp))
-                Primary("导出日志", exportLogs)
-                Spacer(Modifier.height(8.dp))
-                Text("导出文件包含设备信息、事件时间和可能包含敏感信息的系统退出原因；分享前请检查。", color = P.sub, fontSize = 12.sp, lineHeight = 19.sp)
-                Spacer(Modifier.height(24.dp))
-            }
-            item(key = "card-header") {
-                Column(Modifier.fillMaxWidth().background(P.card, topShape).padding(start = 22.dp, end = 22.dp, top = 22.dp)) {
-                    SectionTitle("最近记录", "最近 30 条")
-                    Spacer(Modifier.height(20.dp))
-                    if (recent.isEmpty()) Text("还没有流程记录。", color = P.sub, fontSize = 14.sp)
-                }
-            }
-            itemsIndexed(recent) { index, entry ->
-                val isLast = index == recent.lastIndex
-                val lineColor = P.line
-                val dotColor = if (entry.kind == "INTERRUPTED" || entry.kind.contains("FAILED") || entry.kind == "PAUSED") P.ink else P.sub
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(P.card)
-                        .cascadeEnter(index.coerceAtMost(6), key = entry.timestamp, travelDp = 12.dp)
-                        .padding(horizontal = 22.dp)
-                        .height(IntrinsicSize.Min),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    // 审计时间轴脊线：让日志页具备系统级精密时间线质感。
-                    Box(Modifier.width(20.dp).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                        if (!isLast) {
-                            Box(
-                                Modifier
-                                    .padding(top = 14.dp)
-                                    .width(1.5.dp)
-                                    .fillMaxHeight()
-                                    .background(lineColor)
-                            )
-                        }
-                        Box(
-                            Modifier
-                                .padding(top = 5.dp)
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f).padding(bottom = if (isLast) 4.dp else 18.dp)) {
-                        Text(entry.message, color = P.ink, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
-                        if (entry.kind == "INTERRUPTED") {
-                            val reason = if (entry.reasonCode == null) "系统未提供退出原因" else "系统原因码 ${entry.reasonCode}${entry.reasonDescription?.let { ": $it" } ?: ""}"
-                            Text(reason, color = P.sub, fontSize = 12.sp, lineHeight = 18.sp)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                formatter.format(Date(entry.timestamp)),
-                                color = P.sub,
-                                fontSize = 11.sp,
-                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
-                            )
-                            if (entry.kind.isNotBlank()) {
-                                Text(
-                                    text = entry.kind,
-                                    color = P.sub,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(P.soft)
-                                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            item(key = "card-footer") {
-                Spacer(Modifier.fillMaxWidth().height(22.dp).background(P.card, bottomShape))
-            }
-        }
-    }
-}
-/** 详情页：从主页卡片或设置进入的独立页面，不占底部页签。 */
-@Composable
-private fun DetailPage(
-    page: Page,
-    device: DetectedDevice,
-    onBack: () -> Unit,
-    onOpenCredits: () -> Unit,
-) {
-    BackHandler(onBack = onBack)
-    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-    val isDark = P.bg.red < 0.5f
-    val enter = remember(page) { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(page) {
-        if (enter.value < 1f) enter.animateTo(1f, tween(300, easing = WizardMotion.EnterEasing))
-    }
-    Column(
-        Modifier.fillMaxSize().navigationBarsPadding().graphicsLayer {
-            val t = enter.value
-            alpha = t
-            translationX = (1f - t) * 36.dp.toPx()
-            val s = 0.96f + 0.04f * t
-            scaleX = s
-            scaleY = s
-        }
-    ) {
-        val source = remember { MutableInteractionSource() }
-        val backPressed by source.collectIsPressedAsState()
-        val backScale by animateFloatAsState(
-            targetValue = if (backPressed && !reducedMotion) 0.92f else 1f,
-            animationSpec = WizardMotion.PressSpring,
-            label = "detail-back-scale",
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 20.dp, top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                Modifier.heightIn(min = 48.dp)
-                    .graphicsLayer { scaleX = backScale; scaleY = backScale; alpha = if (backPressed) .72f else 1f }
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onBack)
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AssetIcon(if (isDark) R.drawable.ic_back_dark else R.drawable.ic_back_light, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("返回", color = P.ink, fontSize = 14.sp)
-            }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Column(
-                Modifier.widthIn(max = 980.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 8.dp)
-            ) {
-                when (page) {
-                    Page.HELP -> AboutDashRootScreen(device = device, onOpenCredits = onOpenCredits)
-                    else -> Unit
-                }
-                Spacer(Modifier.height(28.dp))
-            }
-        }
-    }
-}
 
 @androidx.compose.ui.tooling.preview.Preview(name = "首页 · 手机", widthDp = 390, heightDp = 844, showBackground = true)
 @Composable private fun PhoneHomePreview() { DashRootApp() }
@@ -2064,58 +1568,6 @@ private fun HomeContentPreview(dark: Boolean) {
                     MainContent(Page.OVERVIEW, dark, false, emptyList(), homePreviewDevice, {}, {}, {}, {}, {}, "", {})
                 }
                 DashRootBottomNavigation(0, {}, dark) { 0f }
-            }
-        }
-    }
-}
-
-@Composable
-private fun KpmStepObserver(
-    initialized: Boolean,
-    hasRecovery: Boolean,
-    currentStep: JourneyStep?,
-    stepState: String,
-    gates: FlowGates,
-    onMessage: (String) -> Unit,
-    onState: (String) -> Unit,
-) {
-    val patchRun by KpmPatchWorker.status.collectAsState()
-    val resignRun by KpmResignWorker.status.collectAsState()
-    val moduleRun by KpmModuleWorker.status.collectAsState()
-
-    LaunchedEffect(patchRun.running, resignRun.running, moduleRun.running) {
-        gates.kpmRunning = patchRun.running || resignRun.running || moduleRun.running
-    }
-    LaunchedEffect(patchRun, gates.kpmPatchAttempt, currentStep, initialized, hasRecovery) {
-        if (initialized && !hasRecovery && currentStep == JourneyStep.KPM_PREPARE &&
-            patchRun.taskId == gates.kpmPatchAttempt && gates.kpmPatchAttempt.isNotBlank()
-        ) {
-            gates.kpmProgress = patchRun.progress
-            onMessage(patchRun.message)
-            if (stepState == "RUNNING" && !patchRun.running) {
-                onState(if (patchRun.succeeded) "DONE" else "FAILED")
-            }
-        }
-    }
-    LaunchedEffect(resignRun, gates.kpmResignAttempt, currentStep, initialized, hasRecovery) {
-        if (initialized && !hasRecovery && currentStep == JourneyStep.KPM_RESIGN &&
-            resignRun.taskId == gates.kpmResignAttempt && gates.kpmResignAttempt.isNotBlank()
-        ) {
-            gates.kpmProgress = resignRun.progress
-            onMessage(resignRun.message)
-            if (stepState == "RUNNING" && !resignRun.running) {
-                onState(if (resignRun.succeeded) "DONE" else "FAILED")
-            }
-        }
-    }
-    LaunchedEffect(moduleRun, gates.kpmModuleAttempt, currentStep, initialized, hasRecovery) {
-        if (initialized && !hasRecovery && currentStep == JourneyStep.KPM_MODULE &&
-            moduleRun.taskId == gates.kpmModuleAttempt && gates.kpmModuleAttempt.isNotBlank()
-        ) {
-            gates.kpmProgress = moduleRun.progress
-            onMessage(moduleRun.message)
-            if (stepState == "RUNNING" && !moduleRun.running) {
-                onState(if (moduleRun.succeeded) "DONE" else "FAILED")
             }
         }
     }

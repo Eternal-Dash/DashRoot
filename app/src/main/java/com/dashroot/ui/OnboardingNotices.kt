@@ -37,18 +37,16 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private const val creditsLabel = "查看完整清单"
+private const val creditsLabel = "查看致谢详情"
 private val highlighted = Regex("【([^】]+)】")
 
 private val noticeSections = listOf(
-    "适配设备与版本" to "支持【联想拯救者 Y700 四代(TB322FC)】的【Android 15 全系正式版(ZUXOS 1.1.10.043 ~ 1.1.11.263)】及【Android 16 全系正式版(ZUXOS 1.5.10.004 ~ 1.5.10.358)】，并要求【内核构建串已收录】、【分区未被修改】、【设备未 Root】。部分非正式版可能兼容，但尚未经过充分验证，实际兼容性以设备环境检测结果为参考，检测通过不代表运行结果得到保证。请勿用于【其他机型、超出适配区间或已改动过分区的设备】。",
-    "权限用途" to "本应用申请的权限用于以下操作：【创建并写入工作目录】、【读写与处理文件】；【在应用被切到后台时维持其运行、避免被系统回收】；【从您的设备回读所需的分区镜像】；【向指定分区写入数据】。",
-    "风险承担" to "我们已在符合原厂状态前置条件的联想拯救者 Y700 四代样机上完成验证。实际兼容性以设备环境检测结果为参考，检测通过不代表运行结果得到保证；若您的设备为其他系统版本或在此之外还有别的改动，期间出现的风险请【自行承担】。本项目按现状提供，不附带任何明示或默示担保。",
-    "第三方引用与致谢" to "本项目直接引用并间接分析了多个【第三方项目】，大致清单见【[点我看看]】，完整条目可在主页“致谢”中查看。感谢这些开发者的贡献。",
+    "适配设备与系统" to "DashRoot 面向【联想拯救者 Y700 四代(TB322FC)】，覆盖已适配的【原厂 Android 15 / 16 / 17 系统】及【部分第三方移植 ROM】。具体可用链路以设备环境检测与已收录适配范围为准，检测通过不代表运行结果得到绝对保证。",
+    "构建与方案维护" to "【创生构建】用于未 Root 设备的首次固化，支持多款 KSU 系管理器；【续态构建】用于已有方案的版本同步与【SHA-256 完整性核验】；【置换构建】支持跨方案拉取、覆写修补、非链式重签与分区切换。",
+    "权限与网络用途" to "【文件访问】用于读取与保存工作镜像；【通知】用于后台任务进度提示；【网络连接】用于获取云端版本与校验摘要（离线仍可使用本地功能）。涉及分区操作时需由您在管理器中主动授予【Root 权限】。",
+    "操作风险与承担" to "系统版本、设备状态及第三方修改均可能影响执行结果。重要操作前请先备份个人数据并核对页面提示，超出适配范围或非原厂改动产生的风险请【自行承担】。本项目按现状提供，不附带明示或默示担保。",
+    "开源引用与致谢" to "本项目直接调用或参考了多个开源项目，可点击【查看致谢详情】了解核心署名，完整开源许可请在进入应用后的「致谢」页查看。",
 )
-
-private const val creditsDescription = "DashRoot 由 EternalDash(恒定破折号) 开发与维护(项目构想由 Analytical_CN 发起)。\n\n" +
-    "感谢 GhostLock、KernelSU、SukiSU 和 AndroidX Compose 的开源贡献者，以及参与设备测试和反馈的用户。"
 
 @Composable
 internal fun DashRootCreditsDialog(onDismiss: () -> Unit) {
@@ -59,7 +57,7 @@ internal fun DashRootCreditsDialog(onDismiss: () -> Unit) {
         titleContentColor = P.ink,
         textContentColor = P.sub,
         title = { Text("致谢") },
-        text = { Text(creditsDescription) },
+        text = { Text(ProjectCredits.ONBOARDING_CREDITS_DESCRIPTION) },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭", color = P.ink) } },
     )
 }

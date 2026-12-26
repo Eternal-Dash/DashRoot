@@ -57,7 +57,7 @@ private const val ABOUT_LICENSE_URL = "https://www.gnu.org/licenses/gpl-3.0.html
 private data class AboutPillar(val index: String, val title: String, val detail: String)
 
 private val aboutPillars = listOf(
-    AboutPillar("01", "写前整份备份", "写入前强制将原厂分区导出至 FactoryImage，随时可一键恢复。"),
+    AboutPillar("01", "写前整份备份", "写入前强制将流程前分区导出至 FactoryImage，随时可一键还原。"),
     AboutPillar("02", "槽位与指纹锁定", "全程绑定起始 A/B 运行槽与系统指纹，切槽或异常立即中止。"),
     AboutPillar("03", "写后双重校验", "每次 dd fsync 后强制比对字节数与 SHA-256，杜绝静默损坏。"),
     AboutPillar("04", "透明开源溯源", "AVB 重签由纯 Kotlin 独立复刻，上游发布件逐字节原样调用。"),
@@ -194,7 +194,7 @@ internal fun AboutDashRootScreen(
 
         // 5. 极简署名尾注
         Text(
-            "DashRoot · EternalDash(恒定破折号) · 构想发起 Analytical_CN · GNU GPL-3.0",
+            ProjectCredits.ABOUT_FOOTER_LINE,
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
             color = P.sub.copy(alpha = 0.72f),
             fontSize = 12.sp,
@@ -341,7 +341,7 @@ private fun AboutHeroShowcase(
                         }
                     }
                     Text(
-                        "未解锁 Bootloader 场景下的可验证 Root 编排工具（支持双管理器与可选 KPM）",
+                        "面向拯救者 Y700 四代原厂系统及部分移植 ROM 的可验证 Root 编排工具",
                         color = inverse.copy(alpha = 0.78f),
                         fontSize = 13.5.sp,
                         lineHeight = 20.sp,
@@ -429,8 +429,8 @@ private fun AboutStageMatrixCard(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            VerificationBadge("A15 .043 ~ .263 / A16 .004 ~ .182", "原生 AOSP · 单阶段直通(1 次重启)", verified = true, Modifier.weight(1f))
-            VerificationBadge("ZUXOS 1.5.10.183 ~ .358", "后期 A16 · 标准两阶段(2 次重启)", verified = true, Modifier.weight(1f))
+            VerificationBadge("原厂 A15 / A16 / A17", "43499 · 98260 自适应路线", verified = true, Modifier.weight(1f))
+            VerificationBadge("部分第三方移植 ROM", "Re98260 · 内核 Profile 核验", verified = true, Modifier.weight(1f))
         }
     }
 }
@@ -537,9 +537,9 @@ private fun AboutSpecsCard(device: DetectedDevice, modifier: Modifier = Modifier
         Spacer(Modifier.height(2.dp))
         AboutSpecRow("应用版本", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
         HorizontalDivider(color = P.line)
-        AboutSpecRow("Android 15", "全系正式版 · ZUXOS 1.1.10.043 ~ 1.1.11.263")
+        AboutSpecRow("原厂系统", "ZUXOS Android 15 / 16 / 17（43499 · 98260）")
         HorizontalDivider(color = P.line)
-        AboutSpecRow("Android 16", "全系正式版 · ZUXOS 1.5.10.004 ~ 1.5.10.358")
+        AboutSpecRow("移植 ROM", "部分已收录 Re98260 Profile 的 Y700 四代移植包")
         HorizontalDivider(color = P.line)
         AboutSpecRow("当前设备", "${device.name} · ${device.model}")
         HorizontalDivider(color = P.line)
@@ -547,9 +547,11 @@ private fun AboutSpecsCard(device: DetectedDevice, modifier: Modifier = Modifier
         HorizontalDivider(color = P.line)
         AboutSpecRow("工作目录", WorkspacePaths.root().absolutePath)
         HorizontalDivider(color = P.line)
-        AboutSpecRow("开发与维护", "EternalDash(恒定破折号)")
+        AboutSpecRow("开发与维护", ProjectCredits.PRIMARY_AUTHOR)
         HorizontalDivider(color = P.line)
-        AboutSpecRow("构想发起", "Analytical_CN")
+        AboutSpecRow("支线与协作", "${ProjectCredits.BRANCH_AND_MAIN_MAINTAINER}（${ProjectCredits.BRANCH_ROLE_SHORT}）")
+        HorizontalDivider(color = P.line)
+        AboutSpecRow("构想发起", ProjectCredits.CONCEPT_ORIGINATOR)
         HorizontalDivider(color = P.line)
         Text(
             "部分非正式版可能兼容，但尚未经过充分验证，实际兼容性以设备环境检测结果为参考，检测通过不代表运行结果得到保证。",
