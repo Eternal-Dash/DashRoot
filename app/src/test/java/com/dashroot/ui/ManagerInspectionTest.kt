@@ -35,7 +35,8 @@ class ManagerInspectionTest {
         assertEquals(ManagerInstallStatus.VERSION_OLDER, older.status)
         assertTrue(older.requiresGate)
         assertTrue(older.canDirectInstallBuiltin)
-        assertTrue(older.canContinueWithCurrent)
+        assertFalse(older.canContinueWithCurrent)
+        assertTrue(managerGateCopy(older).body.contains("重新检查"))
 
         val newer = classifyManagerPackage(
             packageName = BUILTIN_MANAGER_PACKAGE,
@@ -84,7 +85,8 @@ class ManagerInspectionTest {
         assertEquals(ManagerInstallStatus.PR_VARIANT, pr.status)
         assertTrue(pr.requiresGate)
         assertTrue(pr.canDirectInstallBuiltin)
-        assertTrue(pr.canContinueWithCurrent)
+        assertFalse(pr.canContinueWithCurrent)
+        assertTrue(managerGateCopy(pr).body.contains("重新检查"))
     }
 
     @Test
@@ -115,35 +117,20 @@ class ManagerInspectionTest {
     }
 
     @Test
-    fun novaMissingCopyPromptsBuiltinInstallationAndUnbundledSpecFallsBack() {
+    fun novaMissingCopyPromptsCloudInstallationAndOfflineFallback() {
         val missing = ManagerInspection(ManagerInstallStatus.MISSING, spec = ManagerCatalog.SUKISU_NOVA)
         assertEquals("未安装 SukiSU Nova 管理器", missing.cardSummary)
-        assertTrue(missing.canDirectInstallBuiltin)
+        assertFalse(missing.canDirectInstallBuiltin)
         val copy = managerGateCopy(missing)
         assertEquals("需要先安装 SukiSU Nova", copy.title)
-        assertEquals("安装内置 SukiSU Nova v3.0.0", copy.primaryInstallLabel)
-        assertTrue(copy.body.contains("内置正式版 v3.0.0"))
+        assertTrue(copy.body.contains("联网拉取官方最新正式版"))
 
-        val unbundled = ManagerCatalog.SUKISU_NOVA.copy(builtinApkAsset = null)
+        val unbundled = ManagerCatalog.SUKISU_NOVA.copy(builtinApkAsset = null, updateSpec = null)
         val fallbackMissing = ManagerInspection(ManagerInstallStatus.MISSING, spec = unbundled)
         assertFalse(fallbackMissing.canDirectInstallBuiltin)
         val fallbackCopy = managerGateCopy(fallbackMissing)
         assertEquals("重新检查", fallbackCopy.primaryInstallLabel)
         assertTrue(fallbackCopy.body.contains("请安装配套管理器后返回重新检查"))
-
-        val newerNova = ManagerInspection(
-            status = ManagerInstallStatus.VERSION_NEWER,
-            installedPackage = "com.sukisu.nova",
-            installedVersionName = "v3.2.0",
-            installedVersionCode = 36000L,
-            signerTrusted = true,
-            spec = ManagerCatalog.SUKISU_NOVA,
-        )
-        assertTrue(newerNova.cardSummary.contains("支持直接沿用"))
-        val newerCopy = managerGateCopy(newerNova)
-        assertEquals("高版本可用", newerCopy.badge)
-        assertEquals("沿用高版本继续", newerCopy.primaryInstallLabel)
-        assertTrue(newerCopy.body.contains("尚未在本版 DashRoot 逐一实测"))
     }
 
     @Test

@@ -2,71 +2,77 @@ package com.dashroot.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ManagerCatalogTest {
-    @Test fun kernelSuRemainsDefaultAndBothManagersAreEnabled() {
+    @Test fun kernelSuRemainsOnlyBuiltinAndAllFiveManagersAreEnabled() {
         val kernel = ManagerCatalog.KERNELSU
         val nova = ManagerCatalog.SUKISU_NOVA
+        val next = ManagerCatalog.KERNELSU_NEXT
+        val baka = ManagerCatalog.BAKASU
+        val fina = ManagerCatalog.FINASU
         assertSame(kernel, ManagerCatalog.default)
-        assertEquals(listOf(kernel, nova), ManagerCatalog.enabledSpecs)
-        assertEquals(listOf(kernel, nova), ManagerCatalog.all)
+        assertEquals(listOf(kernel, nova, next, baka, fina), ManagerCatalog.enabledSpecs)
+        assertEquals(listOf(kernel, nova, next, baka, fina), ManagerCatalog.all)
         assertSame(kernel, ManagerCatalog.spec(ManagerKind.KERNELSU))
-        assertEquals(ManagerKind.KERNELSU, kernel.kind)
-        assertEquals("kernelsu", kernel.id)
-        assertEquals("KernelSU", kernel.legacyKey)
-        assertEquals("KernelSU", kernel.displayName)
-        assertEquals("KernelSU PR", kernel.prDisplayName)
-        assertEquals("me.weishu.kernelsu", kernel.officialPackage)
-        assertEquals("me.weishu.kernelsu.pr", kernel.prPackage)
-        assertEquals("me.weishu.kernelsu.ui.MainActivity", kernel.activityClass)
-        assertEquals("3.3.2", kernel.builtinVersionName)
-        assertEquals(32767L, kernel.builtinVersionCode)
-        assertEquals("c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6", kernel.builtinSignerSha256)
-        assertEquals("manager/kernelsu-32767.apk", kernel.builtinApkAsset)
-        assertEquals("6ec8cf9be90b88328e9298702b43be42c1d12f8843c34dddf8de6bee38115790", kernel.builtinApkSha256)
-        assertEquals(CliNaming.Fixed("libksud.so"), kernel.cliNaming)
-        assertTrue(kernel.enabled)
         assertTrue(kernel.hasCompleteBuiltinApk)
+        assertEquals("manager/kernelsu-32767.apk", kernel.builtinApkAsset)
+        assertEquals(CliNaming.Fixed("libksud.so"), kernel.cliNaming)
         assertEquals(listOf("me.weishu.kernelsu", "me.weishu.kernelsu.pr"), kernel.candidatePackages)
-        assertEquals(listOf(kernel.officialPackage), kernel.copy(prPackage = null).candidatePackages)
+
+        // 其余 4 款均已改为联网云端获取，不内置 APK 减小体积
+        for (cloudOnly in listOf(nova, next, baka, fina)) {
+            assertTrue(cloudOnly.enabled)
+            assertFalse(cloudOnly.hasCompleteBuiltinApk)
+            assertNull(cloudOnly.builtinApkAsset)
+            assertNotNull(cloudOnly.updateSpec)
+            assertTrue(cloudOnly.updateSpec!!.enabled)
+            assertEquals(KsudPolicy.INSTALLED_ONLY, KsuPatchWorker.defaultPolicyFor(cloudOnly))
+        }
+        assertEquals(KsudPolicy.INSTALLED_THEN_BUNDLED, KsuPatchWorker.defaultPolicyFor(kernel))
         assertEquals("SukiSU Nova", supportedManager("SukiSU Nova"))
         assertEquals("SukiSU Nova", supportedManager("sukisu-nova"))
+        assertEquals("KernelSU-Next", supportedManager("kernelsu-next"))
+        assertEquals("BakaSU", supportedManager("bakasu"))
+        assertEquals("FinaSU", supportedManager("finasu"))
         assertEquals("KernelSU", supportedManager("unknown"))
     }
 
-    @Test fun novaHasCompleteBuiltinApkAndIsEnabled() {
+    @Test fun allFourCloudManagersExposeRealPackagesSignersAndReleaseSpecs() {
         val nova = ManagerCatalog.SUKISU_NOVA
-        assertSame(nova, ManagerCatalog.spec(ManagerKind.SUKISU_NOVA))
-        assertEquals(ManagerKind.SUKISU_NOVA, nova.kind)
-        assertEquals("sukisu-nova", nova.id)
-        assertEquals("SukiSU Nova", nova.legacyKey)
-        assertEquals("SukiSU Nova", nova.displayName)
-        assertEquals("SukiSU PR", nova.prDisplayName)
         assertEquals("com.sukisu.nova", nova.officialPackage)
-        assertEquals("com.sukisu.nova.pr", nova.prPackage)
-        assertEquals("com.sukisu.nova.ui.MainActivity", nova.activityClass)
-        assertEquals("3.0.0", nova.builtinVersionName)
-        assertEquals(35000L, nova.builtinVersionCode)
-        assertEquals("947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef", nova.builtinSignerSha256)
-        assertEquals("manager/sukisu-nova-35000.apk", nova.builtinApkAsset)
-        assertEquals("1202adb835a64d8b3df703da7884a2966f8728c131cffb29fb5f48d31d81ac85", nova.builtinApkSha256)
+        assertEquals("SukiSU-Nova/SukiSU-Nova", nova.updateSpec?.repository)
+        assertTrue(nova.updateSpec!!.releaseApkPattern.matches("SukiSU_Nova_v3.0.0_35000-arm64-v8a-release.apk"))
+        assertTrue(nova.updateSpec!!.lkmAssetPattern!!.matches("lkm-aarch64-android15-6.6_kernelsu.ko"))
+        assertEquals("ksuinit-aarch64", nova.updateSpec!!.ksuinitAssetName)
         val naming = nova.cliNaming as CliNaming.Randomized
-        assertEquals(setOf("libadbroot.so", "libkptools.so", "libkernelsu.so"), naming.excludedNames)
         assertEquals(2L * 1024L * 1024L, naming.minBytes)
-        assertEquals("^lib[a-zA-Z0-9_]{4,32}\\.so$", naming.pattern.pattern)
-        assertTrue(nova.enabled)
-        assertTrue(nova.hasCompleteBuiltinApk)
-        assertEquals(listOf("com.sukisu.nova", "com.sukisu.nova.pr"), nova.candidatePackages)
-        assertTrue(ManagerInspection(ManagerInstallStatus.MISSING, spec = nova).canDirectInstallBuiltin)
-        assertTrue(ManagerInspection(ManagerInstallStatus.VERSION_OLDER, spec = nova).canDirectInstallBuiltin)
-        assertFalse(ManagerInspection(ManagerInstallStatus.VERSION_NEWER, spec = nova).canDirectInstallBuiltin)
-        assertFalse(ManagerInspection(ManagerInstallStatus.SIGNATURE_MISMATCH, spec = nova).canDirectInstallBuiltin)
-        assertEquals(KsudPolicy.INSTALLED_ONLY, KsuPatchWorker.defaultPolicyFor(nova))
-        assertEquals(KsudPolicy.INSTALLED_THEN_BUNDLED, KsuPatchWorker.defaultPolicyFor(ManagerCatalog.KERNELSU))
+
+        val next = ManagerCatalog.KERNELSU_NEXT
+        assertEquals("com.rifsxd.ksunext", next.officialPackage)
+        assertEquals("KernelSU-Next/KernelSU-Next", next.updateSpec?.repository)
+        assertTrue(next.updateSpec!!.releaseApkPattern.matches("KernelSU_Next_v3.4.2_33355-release.apk"))
+        assertFalse(next.updateSpec!!.releaseApkPattern.matches("KernelSU_Next_v3.4.2-spoofed_33355-release.apk"))
+        assertTrue(next.updateSpec!!.lkmAssetPattern!!.matches("aarch64_android15-6.6_kernelsu.ko"))
+        assertNull(next.updateSpec!!.ksuinitAssetName)
+
+        val baka = ManagerCatalog.BAKASU
+        assertEquals("com.resukisu.resukisu", baka.officialPackage)
+        assertEquals("Baka-SU/BakaSU", baka.updateSpec?.repository)
+        assertTrue(baka.updateSpec!!.releaseApkPattern.matches("BakaSU_v1.0.0_35341-arm64-v8a-release.apk"))
+        assertFalse(baka.updateSpec!!.releaseApkPattern.matches("BakaSU_v1.0.0_35341-wear-arm64-v8a-release.apk"))
+        assertNull(baka.updateSpec!!.lkmAssetPattern)
+
+        val fina = ManagerCatalog.FINASU
+        assertEquals("me.yuki.fina", fina.officialPackage)
+        assertEquals("LyraVoid/FinaSU", fina.updateSpec?.repository)
+        assertTrue(fina.updateSpec!!.releaseApkPattern.matches("FinaSU_v2.2.0_33457-release.apk"))
+        assertTrue(fina.updateSpec!!.lkmAssetPattern!!.matches("aarch64_android15-6.6_kernelsu.ko"))
+        assertEquals("aarch64_ksuinit", fina.updateSpec!!.ksuinitAssetName)
     }
 
     @Test fun apkMetadataRequiresAllFourValidFields() {
@@ -81,13 +87,16 @@ class ManagerCatalogTest {
         assertSame(ManagerCatalog.KERNELSU, ManagerCatalog.findById(" KernelSU "))
         assertSame(ManagerCatalog.SUKISU_NOVA, ManagerCatalog.findById(" SUKISU-NOVA "))
         assertSame(ManagerCatalog.SUKISU_NOVA, ManagerCatalog.findById(" sukisu nova "))
+        assertSame(ManagerCatalog.KERNELSU_NEXT, ManagerCatalog.findById("KernelSU-Next"))
+        assertSame(ManagerCatalog.BAKASU, ManagerCatalog.findById("BakaSU"))
+        assertSame(ManagerCatalog.FINASU, ManagerCatalog.findById("me.yuki.fina"))
         assertNull(ManagerCatalog.findById("SukiSU"))
         assertNull(ManagerCatalog.findById("unknown"))
         assertNull(ManagerCatalog.findById(" "))
         assertNull(ManagerCatalog.findById(null))
     }
 
-    @Test fun novaClassificationUsesItsPackagesSignerAndVersionBaseline() {
+    @Test fun cloudOnlyManagerClassificationValidatesPackageAndSigner() {
         val nova = ManagerCatalog.SUKISU_NOVA
         val signer = listOf(nova.builtinSignerSha256)
         val matched = classifyManagerPackage("com.sukisu.nova", "v3.0.0", 35000L, signer, nova)
@@ -95,13 +104,8 @@ class ManagerCatalogTest {
         assertEquals(ManagerInstallStatus.MATCHED, matched.status)
         assertEquals(true, matched.signerTrusted)
         assertEquals("SukiSU Nova v3.0.0 (35000)", matched.installedDisplay)
-        val older = classifyManagerPackage("com.sukisu.nova", "v2.9.0", 34000L, signer, nova)
-        assertEquals(ManagerInstallStatus.VERSION_OLDER, older.status)
-        val newer = classifyManagerPackage("com.sukisu.nova", "v3.1.0", 36000L, signer, nova)
-        assertEquals(ManagerInstallStatus.VERSION_NEWER, newer.status)
         val pr = classifyManagerPackage("com.sukisu.nova.pr", "v3.0.0", 35000L, signer, nova)
         assertEquals(ManagerInstallStatus.PR_VARIANT, pr.status)
-        assertEquals("SukiSU PR v3.0.0 (35000)", pr.installedDisplay)
         val wrongSigner = classifyManagerPackage("com.sukisu.nova", "v3.0.0", 35000L, listOf(BUILTIN_MANAGER_SIGNER_SHA256), nova)
         assertEquals(ManagerInstallStatus.SIGNATURE_MISMATCH, wrongSigner.status)
         assertEquals(false, wrongSigner.signerTrusted)

@@ -64,6 +64,7 @@ import kotlinx.coroutines.withContext
 internal enum class InstallGatePhase {
     IDLE,
     PREPARING_APK,
+    DOWNLOADING_CLOUD,
     CHECKING,
     AWAITING_SOURCE,
     AWAITING_INSTALLER,
@@ -90,12 +91,17 @@ internal fun managerGateCopy(inspection: ManagerInspection): ManagerGateCopy {
             else -> "请核对 $name 版本"
         }
         val body = when (inspection.status) {
-            ManagerInstallStatus.MISSING -> "应用未提供 $name 内置安装包。请安装配套管理器后返回重新检查。"
+            ManagerInstallStatus.MISSING -> if (spec.updateSpec?.enabled == true) {
+                "您的设备尚未安装 $name。可点击下方按钮联网拉取官方最新正式版（含 SHA-256 与签名验真），安装完成后返回即可继续。"
+            } else {
+                "应用未提供 $name 内置安装包。请安装配套管理器后返回重新检查。"
+            }
             ManagerInstallStatus.MATCHED -> inspection.cardSummary
             ManagerInstallStatus.QUERY_RESTRICTED -> "系统限制了安装列表查询。请确认 $name 已安装后继续。"
             ManagerInstallStatus.VERSION_OLDER, ManagerInstallStatus.VERSION_NEWER ->
-                "检测到 ${inspection.installedDisplay}。应用未提供内置安装包。"
-            else -> "${inspection.cardSummary}。应用未提供内置安装包。"
+                if (spec.updateSpec?.enabled == true) "检测到 ${inspection.installedDisplay}，可联网获取官方最新版或直接重新检查。"
+                else "检测到 ${inspection.installedDisplay}。应用未提供内置安装包。"
+            else -> "${inspection.cardSummary}。可联网拉取官方正式版或手动处理后重新检查。"
         }
         return ManagerGateCopy(
             badge = if (inspection.status == ManagerInstallStatus.MATCHED) "已就绪" else "安装前核对",
@@ -115,8 +121,8 @@ internal fun managerGateCopy(inspection: ManagerInspection): ManagerGateCopy {
         )
         ManagerInstallStatus.VERSION_OLDER -> ManagerGateCopy(
             badge = "版本偏低",
-            title = "建议升级 $name 版本",
-            body = "检测到已安装 ${inspection.installedDisplay}，低于本应用内置配套的 v$version ($code)。低版本管理器可能与本轮补丁不兼容，推荐直接覆盖升级；如确认可用，也可沿用当前版本继续。",
+            title = "请升级 $name 版本",
+            body = "检测到已安装 ${inspection.installedDisplay}，低于本应用内置配套的 v$version ($code)。请先升级管理器，安装完成后返回重新检查。",
             primaryInstallLabel = "升级至内置 $name v$version",
         )
         ManagerInstallStatus.VERSION_NEWER -> ManagerGateCopy(
@@ -142,7 +148,7 @@ internal fun managerGateCopy(inspection: ManagerInspection): ManagerGateCopy {
         ManagerInstallStatus.PR_VARIANT -> ManagerGateCopy(
             badge = "PR 测试版",
             title = "检测到 ${spec.prDisplayName} 测试版",
-            body = "当前检测到的是 ${inspection.installedDisplay}，属于测试分支包，未做本轮配套核验。建议安装内置正式版 $name v$version；如果您熟悉该测试版并确认兼容，也可继续使用当前版本。",
+            body = "当前检测到的是 ${inspection.installedDisplay}，属于测试分支包，未做本轮配套核验。请安装 $name 正式版，完成后返回重新检查。",
             primaryInstallLabel = "安装内置 $name v$version",
         )
         ManagerInstallStatus.QUERY_RESTRICTED -> ManagerGateCopy(
@@ -193,6 +199,12 @@ private fun ManagerInstallGateContent(
     var phase by remember { mutableStateOf(InstallGatePhase.CHECKING) }
     var feedback by remember { mutableStateOf("") }
     var proceeded by remember { mutableStateOf(false) }
+    var pendingCloudInstall by remember { mutableStateOf(false) }
+    var cloudProgress by remember { mutableFloatStateOf(0f) }
+    var cloudStage by remember { mutableStateOf("") }
+    var verifiedCloudForInstalled by remember { mutableStateOf(false) }
+    var verifiedCloudForLatest by remember { mutableStateOf<VerifiedManagerBundle?>(null) }
+    val cloudState by ManagerUpdateRepository.observe(spec.kind).collectAsState()
 
     fun finishProceed() {
         if (proceeded) return
@@ -201,13 +213,25 @@ private fun ManagerInstallGateContent(
     }
 
     fun refreshStatus(fromInstallerReturn: Boolean, explicitRecheck: Boolean) {
-        if (phase == InstallGatePhase.PREPARING_APK || phase == InstallGatePhase.CHECKING) return
+        if (phase == InstallGatePhase.PREPARING_APK || phase == InstallGatePhase.DOWNLOADING_CLOUD || phase == InstallGatePhase.CHECKING) return
         val previous = inspection
         phase = InstallGatePhase.CHECKING
         scope.launch {
             try {
                 val latest = withContext(Dispatchers.IO) { inspectManager(context, spec) }
                 inspection = latest
+                if (spec.updateSpec != null) {
+                    ManagerUpdateRepository.checkLatest(context.applicationContext, spec.kind, force = false)
+                }
+                val installedCode = latest.installedVersionCode
+                verifiedCloudForInstalled = withContext(Dispatchers.IO) {
+                    installedCode != null && latest.signerTrusted == true &&
+                        ManagerUpdateRepository.findVerifiedBundle(context, spec.kind, expectedVersionCode = installedCode) != null
+                }
+                val remoteCode = ManagerUpdateRepository.observe(spec.kind).value.latestRelease?.versionCode
+                verifiedCloudForLatest = withContext(Dispatchers.IO) {
+                    remoteCode?.let { ManagerUpdateRepository.findVerifiedBundle(context, spec.kind, expectedVersionCode = it) }
+                }
                 when {
                     latest.status == ManagerInstallStatus.MATCHED -> {
                         feedback = ""
@@ -221,6 +245,8 @@ private fun ManagerInstallGateContent(
                                 "未完成安装或已取消，目前仍未检测到 ${spec.displayName}，您可以重新发起安装。"
                             previous != null && latest == previous ->
                                 "管理器版本未发生变化，可能取消了系统安装或被系统拦截；可重试或查看上方说明。"
+                            latest.status == ManagerInstallStatus.VERSION_NEWER && verifiedCloudForInstalled ->
+                                "已安装验真云端新版「${latest.installedDisplay}」，点击下方即可继续构建。"
                             else ->
                                 "检测到当前状态已更新为「${latest.installedDisplay}」，请核对后继续。"
                         }
@@ -229,12 +255,14 @@ private fun ManagerInstallGateContent(
                         feedback = if (!spec.hasCompleteBuiltinApk) managerGateCopy(latest).body else when (latest.status) {
                             ManagerInstallStatus.MISSING -> "仍未检测到 ${spec.displayName} 管理器，请完成安装后再检查。"
                             ManagerInstallStatus.QUERY_RESTRICTED -> "系统仍限制应用列表查询，无法自动确认是否已安装。"
-                            ManagerInstallStatus.VERSION_OLDER -> "当前仍为 ${latest.installedDisplay}，建议升级至内置 v${spec.builtinVersionName}。"
-                            ManagerInstallStatus.VERSION_NEWER -> "当前检测到 ${latest.installedDisplay}(高于内置版本)，可直接沿用当前版本继续。"
+                            ManagerInstallStatus.VERSION_OLDER -> "当前仍为 ${latest.installedDisplay}，建议升级至新版或内置 v${spec.builtinVersionName}。"
+                            ManagerInstallStatus.VERSION_NEWER ->
+                                if (verifiedCloudForInstalled) "当前检测到 ${latest.installedDisplay}(已匹配本地验真同源包)，可直接继续。"
+                                else "当前检测到 ${latest.installedDisplay}(高于内置版本)，可直接沿用当前版本继续。"
                             ManagerInstallStatus.SIGNATURE_MISMATCH ->
-                                if (latest.signerTrusted == false) "当前已装版本签名仍与内置版不一致；如需换用内置版，请先卸载旧版。"
-                                else "系统仍未返回当前版本的签名信息；您可以直接继续，或卸载后安装内置版。"
-                            ManagerInstallStatus.PR_VARIANT -> "当前仅检测到 ${latest.installedDisplay}，建议安装内置正式版 v${spec.builtinVersionName}。"
+                                if (latest.signerTrusted == false) "当前已装版本签名仍与内置版不一致；如需换用正式版，请先卸载旧版。"
+                                else "系统仍未返回当前版本的签名信息；您可以直接继续，或卸载后安装正式版。"
+                            ManagerInstallStatus.PR_VARIANT -> "当前仅检测到 ${latest.installedDisplay}，建议安装正式版 ${spec.displayName}。"
                             ManagerInstallStatus.MATCHED -> ""
                         }
                     }
@@ -253,6 +281,18 @@ private fun ManagerInstallGateContent(
         try {
             val initial = withContext(Dispatchers.IO) { inspectManager(context, spec) }
             inspection = initial
+            if (spec.updateSpec != null) {
+                ManagerUpdateRepository.checkLatest(context.applicationContext, spec.kind, force = false)
+            }
+            val installedCode = initial.installedVersionCode
+            verifiedCloudForInstalled = withContext(Dispatchers.IO) {
+                installedCode != null && initial.signerTrusted == true &&
+                    ManagerUpdateRepository.findVerifiedBundle(context, spec.kind, expectedVersionCode = installedCode) != null
+            }
+            val remoteCode = ManagerUpdateRepository.observe(spec.kind).value.latestRelease?.versionCode
+            verifiedCloudForLatest = withContext(Dispatchers.IO) {
+                remoteCode?.let { ManagerUpdateRepository.findVerifiedBundle(context, spec.kind, expectedVersionCode = it) }
+            }
             if (initial.status == ManagerInstallStatus.MATCHED) {
                 finishProceed()
             }
@@ -262,14 +302,14 @@ private fun ManagerInstallGateContent(
     }
 
     val installer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (phase == InstallGatePhase.AWAITING_INSTALLER || phase == InstallGatePhase.PREPARING_APK) {
+        if (phase == InstallGatePhase.AWAITING_INSTALLER || phase == InstallGatePhase.PREPARING_APK || phase == InstallGatePhase.DOWNLOADING_CLOUD) {
             phase = InstallGatePhase.IDLE
         }
         refreshStatus(fromInstallerReturn = true, explicitRecheck = false)
     }
 
     fun prepareAndLaunchInstaller() {
-        if (phase == InstallGatePhase.PREPARING_APK) return
+        if (phase == InstallGatePhase.PREPARING_APK || phase == InstallGatePhase.DOWNLOADING_CLOUD) return
         phase = InstallGatePhase.PREPARING_APK
         feedback = ""
         scope.launch {
@@ -294,12 +334,53 @@ private fun ManagerInstallGateContent(
         }
     }
 
+    fun downloadAndLaunchCloudInstaller() {
+        if (phase == InstallGatePhase.PREPARING_APK || phase == InstallGatePhase.DOWNLOADING_CLOUD) return
+        phase = InstallGatePhase.DOWNLOADING_CLOUD
+        cloudProgress = 0.04f
+        cloudStage = "正在连接官方发布源并校验摘要…"
+        feedback = ""
+        scope.launch {
+            try {
+                val kmi = withContext(Dispatchers.IO) { detectDeviceKmiQuick() }
+                val downloaded = ManagerUpdateRepository.downloadVerifiedBundle(
+                    context = context.applicationContext,
+                    kind = spec.kind,
+                    targetKmi = kmi,
+                ) { fraction, assetName ->
+                    cloudProgress = fraction.coerceIn(0.04f, 1f)
+                    val pct = (cloudProgress * 100f).toInt()
+                    cloudStage = "正在下载并校验 $assetName ($pct%)"
+                }
+                val bundle = downloaded.getOrThrow()
+                verifiedCloudForLatest = bundle
+                cloudProgress = 1f
+                cloudStage = "SHA-256 与官方签名校验通过，正在唤起系统安装器…"
+                val intent = withContext(Dispatchers.IO) { verifiedApkInstallerIntent(context, bundle.apkFile) }
+                phase = InstallGatePhase.AWAITING_INSTALLER
+                installer.launch(intent)
+            } catch (cancelled: CancellationException) {
+                phase = InstallGatePhase.IDLE
+                throw cancelled
+            } catch (error: Exception) {
+                phase = InstallGatePhase.IDLE
+                feedback = "云端新版下载或校验失败(${error.message ?: "网络异常"})，您可以重试或改用内置正式版。"
+            }
+        }
+    }
+
     val sources = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (phase == InstallGatePhase.AWAITING_SOURCE) {
             phase = InstallGatePhase.IDLE
             if (context.packageManager.canRequestPackageInstalls()) {
-                prepareAndLaunchInstaller()
+                if (pendingCloudInstall) {
+                    pendingCloudInstall = false
+                    downloadAndLaunchCloudInstaller()
+                } else {
+                    prepareAndLaunchInstaller()
+                }
             } else {
+                pendingCloudInstall = false
                 feedback = "未开启「允许安装未知应用」权限，请开启后再点击安装。"
             }
         }
@@ -311,6 +392,7 @@ private fun ManagerInstallGateContent(
             feedback = "内置 ${spec.displayName} v${spec.builtinVersionName} 需要 Android 12 及以上系统。"
             return
         }
+        pendingCloudInstall = false
         feedback = ""
         if (!context.packageManager.canRequestPackageInstalls()) {
             try {
@@ -324,6 +406,31 @@ private fun ManagerInstallGateContent(
             }
         } else {
             prepareAndLaunchInstaller()
+        }
+    }
+
+    fun startCloudInstall() {
+        if (phase != InstallGatePhase.IDLE || spec.updateSpec == null) return
+        if (Build.VERSION.SDK_INT < 31) {
+            feedback = "云端新版 ${spec.displayName} 需要 Android 12 及以上系统。"
+            return
+        }
+        pendingCloudInstall = true
+        feedback = ""
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            try {
+                phase = InstallGatePhase.AWAITING_SOURCE
+                sources.launch(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                )
+            } catch (_: RuntimeException) {
+                pendingCloudInstall = false
+                phase = InstallGatePhase.IDLE
+                feedback = "无法打开「安装未知应用」系统设置页，请手动到系统设置开启后重试。"
+            }
+        } else {
+            pendingCloudInstall = false
+            downloadAndLaunchCloudInstaller()
         }
     }
 
@@ -348,8 +455,9 @@ private fun ManagerInstallGateContent(
                         delay(160)
                         if (phase == InstallGatePhase.AWAITING_SOURCE) {
                             phase = InstallGatePhase.IDLE
+                            pendingCloudInstall = false
                             feedback = if (context.packageManager.canRequestPackageInstalls()) {
-                                "已开启安装权限，请点击上方按钮继续安装内置 ${spec.displayName}。"
+                                "已开启安装权限，请再次点击上方安装按钮。"
                             } else {
                                 "尚未开启「允许安装未知应用」权限，请开启后重试。"
                             }
@@ -370,7 +478,27 @@ private fun ManagerInstallGateContent(
     }
 
     val current = inspection ?: ManagerInspection(ManagerInstallStatus.MISSING, spec = spec)
-    val canDismiss = phase != InstallGatePhase.PREPARING_APK
+    val canDismiss = phase != InstallGatePhase.PREPARING_APK && phase != InstallGatePhase.DOWNLOADING_CLOUD
+    val cloudRelease = cloudState.latestRelease
+    val builtinCode = spec.builtinVersionCode
+    val cloudNewerThanBuiltin = spec.updateSpec != null &&
+        cloudRelease != null &&
+        cloudState.verdict != UpgradeVerdict.UNVERIFIED_ASSET &&
+        cloudState.verdict != UpgradeVerdict.VERSION_CONFLICT &&
+        (builtinCode == null || cloudRelease.versionCode > builtinCode)
+    val cloudAutoFailed = spec.updateSpec != null && cloudState.checkFailed && cloudRelease == null
+
+    fun retryCloudCheck() {
+        if (phase != InstallGatePhase.IDLE || spec.updateSpec == null) return
+        feedback = ""
+        scope.launch {
+            ManagerUpdateRepository.checkLatest(context.applicationContext, spec.kind, force = true)
+            val remoteCode = ManagerUpdateRepository.observe(spec.kind).value.latestRelease?.versionCode
+            verifiedCloudForLatest = withContext(Dispatchers.IO) {
+                remoteCode?.let { ManagerUpdateRepository.findVerifiedBundle(context, spec.kind, expectedVersionCode = it) }
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = { if (canDismiss) onDismiss() },
@@ -394,6 +522,17 @@ private fun ManagerInstallGateContent(
             modifier = Modifier
                 .padding(horizontal = 24.dp, vertical = 20.dp)
                 .dialogEnter(),
+            cloudSupported = spec.updateSpec != null,
+            cloudRelease = cloudRelease,
+            cloudChecking = cloudState.checking,
+            cloudUpdateAvailable = cloudNewerThanBuiltin,
+            cloudAutoFailed = cloudAutoFailed,
+            cloudVerifiedInstalled = verifiedCloudForInstalled,
+            cloudCachedReady = verifiedCloudForLatest != null,
+            cloudDownloadProgress = cloudProgress,
+            cloudDownloadStage = cloudStage,
+            onInstallCloud = ::startCloudInstall,
+            onRetryCloud = ::retryCloudCheck,
         )
     }
 }
@@ -411,15 +550,34 @@ internal fun ManagerInstallGateCard(
     onProceed: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    cloudSupported: Boolean = current.spec.updateSpec != null,
+    cloudRelease: ManagerRelease? = null,
+    cloudChecking: Boolean = false,
+    cloudUpdateAvailable: Boolean = false,
+    cloudAutoFailed: Boolean = false,
+    cloudVerifiedInstalled: Boolean = false,
+    cloudCachedReady: Boolean = false,
+    cloudDownloadProgress: Float = 0f,
+    cloudDownloadStage: String = "",
+    onInstallCloud: () -> Unit = {},
+    onRetryCloud: () -> Unit = {},
 ) {
     val palette = P
     val spec = current.spec
     val copy = remember(current) { managerGateCopy(current) }
     val preparing = phase == InstallGatePhase.PREPARING_APK
+    val downloadingCloud = phase == InstallGatePhase.DOWNLOADING_CLOUD
     val checking = phase == InstallGatePhase.CHECKING
     val awaitingExternal = phase == InstallGatePhase.AWAITING_INSTALLER || phase == InstallGatePhase.AWAITING_SOURCE
     val actionsEnabled = phase == InstallGatePhase.IDLE
-    val canDismiss = !preparing
+    val canDismiss = !preparing && !downloadingCloud
+    val showPairedInstallRow = cloudSupported && current.canDirectInstallBuiltin &&
+        current.status in setOf(
+            ManagerInstallStatus.MISSING,
+            ManagerInstallStatus.VERSION_OLDER,
+            ManagerInstallStatus.PR_VARIANT,
+            ManagerInstallStatus.QUERY_RESTRICTED,
+        )
 
     Surface(
         modifier = modifier
@@ -443,24 +601,11 @@ internal fun ManagerInstallGateCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(13.dp),
             ) {
-                val brandIcon = when (spec.kind) {
-                    ManagerKind.KERNELSU -> if (dark) R.drawable.ic_kernelsu_dark else R.drawable.ic_kernelsu_light
-                    ManagerKind.SUKISU_NOVA -> if (dark) R.drawable.ic_sukisu_dark else R.drawable.ic_sukisu_light
-                }
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.soft)
-                        .border(1.dp, palette.line, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AssetIcon(
-                        brandIcon,
-                        null,
-                        Modifier.size(26.dp),
-                    )
-                }
+                ManagerEmblemTile(
+                    kind = spec.kind,
+                    size = 44.dp,
+                    modifier = Modifier.border(1.dp, palette.line, RoundedCornerShape(14.dp)),
+                )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = copy.title,
@@ -514,8 +659,27 @@ internal fun ManagerInstallGateCard(
                 GateMetaRow(
                     "内置配套",
                     if (spec.hasCompleteBuiltinApk) "${spec.displayName} v${spec.builtinVersionName} (${spec.builtinVersionCode})"
-                    else "未配置",
+                    else "仅云端联网获取",
                 )
+                if (cloudSupported && current.status in setOf(
+                        ManagerInstallStatus.MISSING,
+                        ManagerInstallStatus.VERSION_OLDER,
+                        ManagerInstallStatus.PR_VARIANT,
+                        ManagerInstallStatus.QUERY_RESTRICTED,
+                    )
+                ) {
+                    HorizontalDivider(color = palette.line)
+                    GateMetaRow(
+                        "云端最新",
+                        when {
+                            cloudRelease != null && cloudUpdateAvailable -> "v${cloudRelease.versionName} (${cloudRelease.versionCode}) · 有新版"
+                            cloudRelease != null -> "v${cloudRelease.versionName} · 已是最新"
+                            cloudChecking -> "正在查询…"
+                            cloudAutoFailed -> "自动获取失败"
+                            else -> "待检查"
+                        },
+                    )
+                }
                 if (current.status == ManagerInstallStatus.VERSION_NEWER) {
                     HorizontalDivider(color = palette.line)
                     GateMetaRow(
@@ -523,7 +687,10 @@ internal fun ManagerInstallGateCard(
                         if (current.signerTrusted == true) "官方签名已核验" else "系统未提供签名",
                     )
                     HorizontalDivider(color = palette.line)
-                    GateMetaRow("修补策略", "直接调用已装版本配套组件")
+                    GateMetaRow(
+                        "修补策略",
+                        if (cloudVerifiedInstalled) "云端同源包已验真就绪" else "直接调用已装版本配套组件",
+                    )
                 }
                 if (current.status == ManagerInstallStatus.SIGNATURE_MISMATCH) {
                     HorizontalDivider(color = palette.line)
@@ -544,6 +711,49 @@ internal fun ManagerInstallGateCard(
                 fontSize = 13.5.sp,
                 lineHeight = 20.sp,
             )
+
+            // 云端下载与校验进度条（纯单色高对比，零彩色）
+            LocalReveal(downloadingCloud) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.soft)
+                        .border(1.dp, palette.line, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val smooth by animateFloatAsState(
+                        targetValue = cloudDownloadProgress.coerceIn(0f, 1f),
+                        animationSpec = WizardMotion.PressSpring,
+                        label = "gate-cloud-progress",
+                    )
+                    Text(
+                        text = cloudDownloadStage.ifBlank { "正在下载并验真云端正式版…" },
+                        color = palette.ink,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(palette.line),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(smooth)
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(palette.ink),
+                        )
+                    }
+                }
+            }
 
             // 运行期反馈条（取消安装、权限未开、系统限制或校验异常）
             LocalReveal(feedback.isNotBlank()) {
@@ -600,17 +810,66 @@ internal fun ManagerInstallGateCard(
                         )
                     }
                     ManagerInstallStatus.MISSING -> {
-                        if (current.canDirectInstallBuiltin) {
+                        if (showPairedInstallRow) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                GateActionPill(
+                                    label = when {
+                                        preparing -> "准备中…"
+                                        awaitingExternal -> "等待返回…"
+                                        else -> "安装内置"
+                                    },
+                                    style = if (cloudUpdateAvailable) GatePillStyle.Tonal else GatePillStyle.Primary,
+                                    enabled = actionsEnabled && androidSupported,
+                                    busy = preparing,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onInstall,
+                                )
+                                GateActionPill(
+                                    label = when {
+                                        downloadingCloud -> "拉取中…"
+                                        cloudChecking -> "检查中…"
+                                        cloudAutoFailed -> "重新获取"
+                                        cloudUpdateAvailable && cloudCachedReady -> "安装云端"
+                                        else -> "拉取云端"
+                                    },
+                                    style = if (cloudUpdateAvailable) GatePillStyle.Primary else GatePillStyle.Tonal,
+                                    enabled = actionsEnabled && !cloudChecking &&
+                                        ((cloudUpdateAvailable && androidSupported) || cloudAutoFailed),
+                                    busy = downloadingCloud || cloudChecking,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = if (cloudAutoFailed) onRetryCloud else onInstallCloud,
+                                )
+                            }
+                        } else if (current.canDirectInstallBuiltin) {
                             GateActionPill(
                                 label = when {
                                     preparing -> "正在校验安装包…"
                                     awaitingExternal -> "正在等待系统界面返回…"
-                                    else -> copy.primaryInstallLabel
+                                    else -> "安装内置"
                                 },
                                 style = GatePillStyle.Primary,
                                 enabled = actionsEnabled && androidSupported,
                                 busy = preparing || awaitingExternal,
                                 onClick = onInstall,
+                            )
+                        } else if (cloudSupported) {
+                            GateActionPill(
+                                label = when {
+                                    downloadingCloud -> "正在拉取并验真…"
+                                    cloudChecking -> "正在查询官方最新…"
+                                    cloudAutoFailed -> "重新获取官方最新"
+                                    cloudRelease != null && cloudCachedReady -> "安装官方 v${cloudRelease.versionName}"
+                                    cloudRelease != null -> "拉取官方 v${cloudRelease.versionName}"
+                                    else -> "拉取官方最新版"
+                                },
+                                style = GatePillStyle.Primary,
+                                enabled = actionsEnabled && !cloudChecking &&
+                                    ((cloudRelease != null && androidSupported) || cloudAutoFailed),
+                                busy = downloadingCloud || cloudChecking,
+                                onClick = if (cloudAutoFailed) onRetryCloud else onInstallCloud,
                             )
                         }
                         GateActionPill(
@@ -622,12 +881,47 @@ internal fun ManagerInstallGateCard(
                         )
                     }
                     ManagerInstallStatus.VERSION_OLDER, ManagerInstallStatus.PR_VARIANT -> {
-                        if (current.canDirectInstallBuiltin) {
+                        if (showPairedInstallRow) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                GateActionPill(
+                                    label = when {
+                                        preparing -> "准备中…"
+                                        awaitingExternal -> "等待返回…"
+                                        current.status == ManagerInstallStatus.VERSION_OLDER -> "升级内置"
+                                        else -> "安装内置"
+                                    },
+                                    style = if (cloudUpdateAvailable) GatePillStyle.Tonal else GatePillStyle.Primary,
+                                    enabled = actionsEnabled && androidSupported,
+                                    busy = preparing,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onInstall,
+                                )
+                                GateActionPill(
+                                    label = when {
+                                        downloadingCloud -> "拉取中…"
+                                        cloudChecking -> "检查中…"
+                                        cloudAutoFailed -> "重新获取"
+                                        cloudUpdateAvailable && cloudCachedReady -> "安装云端"
+                                        else -> "拉取云端"
+                                    },
+                                    style = if (cloudUpdateAvailable) GatePillStyle.Primary else GatePillStyle.Tonal,
+                                    enabled = actionsEnabled && !cloudChecking &&
+                                        ((cloudUpdateAvailable && androidSupported) || cloudAutoFailed),
+                                    busy = downloadingCloud || cloudChecking,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = if (cloudAutoFailed) onRetryCloud else onInstallCloud,
+                                )
+                            }
+                        } else if (current.canDirectInstallBuiltin) {
                             GateActionPill(
                                 label = when {
                                     preparing -> "正在校验安装包…"
                                     awaitingExternal -> "正在等待系统界面返回…"
-                                    else -> copy.primaryInstallLabel
+                                    current.status == ManagerInstallStatus.VERSION_OLDER -> "升级内置"
+                                    else -> "安装内置"
                                 },
                                 style = GatePillStyle.Primary,
                                 enabled = actionsEnabled && androidSupported,
@@ -635,27 +929,13 @@ internal fun ManagerInstallGateCard(
                                 onClick = onInstall,
                             )
                         }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        ) {
-                            GateActionPill(
-                                label = if (checking) "检查中…" else "重新检查",
-                                style = GatePillStyle.Tonal,
-                                enabled = actionsEnabled,
-                                busy = checking,
-                                modifier = Modifier.weight(1f),
-                                onClick = onRecheck,
-                            )
-                            GateActionPill(
-                                label = "仍用当前版本",
-                                style = GatePillStyle.Tonal,
-                                enabled = actionsEnabled,
-                                busy = false,
-                                modifier = Modifier.weight(1f),
-                                onClick = onProceed,
-                            )
-                        }
+                        GateActionPill(
+                            label = if (checking) "正在重新检查…" else "重新检查",
+                            style = GatePillStyle.Tonal,
+                            enabled = actionsEnabled,
+                            busy = checking,
+                            onClick = onRecheck,
+                        )
                     }
                     ManagerInstallStatus.VERSION_NEWER -> {
                         GateActionPill(
@@ -694,12 +974,45 @@ internal fun ManagerInstallGateCard(
                         )
                     }
                     ManagerInstallStatus.QUERY_RESTRICTED -> {
-                        if (current.canDirectInstallBuiltin) {
+                        if (showPairedInstallRow) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                GateActionPill(
+                                    label = when {
+                                        preparing -> "准备中…"
+                                        awaitingExternal -> "等待返回…"
+                                        else -> "安装内置"
+                                    },
+                                    style = if (cloudUpdateAvailable) GatePillStyle.Tonal else GatePillStyle.Primary,
+                                    enabled = actionsEnabled && androidSupported,
+                                    busy = preparing,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onInstall,
+                                )
+                                GateActionPill(
+                                    label = when {
+                                        downloadingCloud -> "拉取中…"
+                                        cloudChecking -> "检查中…"
+                                        cloudAutoFailed -> "重新获取"
+                                        cloudUpdateAvailable && cloudCachedReady -> "安装云端"
+                                        else -> "拉取云端"
+                                    },
+                                    style = if (cloudUpdateAvailable) GatePillStyle.Primary else GatePillStyle.Tonal,
+                                    enabled = actionsEnabled && !cloudChecking &&
+                                        ((cloudUpdateAvailable && androidSupported) || cloudAutoFailed),
+                                    busy = downloadingCloud || cloudChecking,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = if (cloudAutoFailed) onRetryCloud else onInstallCloud,
+                                )
+                            }
+                        } else if (current.canDirectInstallBuiltin) {
                             GateActionPill(
                                 label = when {
                                     preparing -> "正在校验安装包…"
                                     awaitingExternal -> "正在等待系统界面返回…"
-                                    else -> copy.primaryInstallLabel
+                                    else -> "安装内置"
                                 },
                                 style = GatePillStyle.Primary,
                                 enabled = actionsEnabled && androidSupported,
