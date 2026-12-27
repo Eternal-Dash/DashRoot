@@ -65,6 +65,8 @@ Android 11+ 的 `/data/app/~~...==/` 路径含 `~` 与 `=`，会被部分原生�
 
 ## 6. 本地回归验证
 
-```powershell
-.\tools\build-isolated.ps1 -Tasks @(':app:testDebugUnitTest', ':app:assembleRelease', ':app:verifyUpdateSigning', '--offline')
-```
+使用本地 Android Studio / Gradle 环境（JDK 17+、Android SDK Platform 36）依次执行以下标准任务进行验证：
+
+- `:app:testDebugUnitTest`
+- `:app:assembleRelease`
+- `:app:verifyUpdateSigning`

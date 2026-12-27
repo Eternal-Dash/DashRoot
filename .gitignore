@@ -11,6 +11,8 @@ local.properties
 .session-rename-backup/
 local-devlog/
 local-research/
+tools/
+gradlew.bat
 docs/handoff/
 PROJECT_INDEX.md
 dist/*.apk

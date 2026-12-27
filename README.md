@@ -106,9 +106,16 @@
 
 ## 安装与构建
 
-### 下载最新正式版（v2.0.0）
+### 获取最新正式版（v2.0.0）
 
-前往 [GitHub Releases](https://github.com/Eternal-Dash/DashRoot/releases/tag/v2.0.0) 下载压缩包 **`v2.0.0-20261226.zip`**，解压后直接安装里面的正式版 APK 即可。与历史 `v1.x` 版本使用**相同 V2 签名证书**，支持直接覆盖升级，原有工作目录、原厂备份与日志完整保留。
+> [!NOTE]
+> **GitHub Releases 仅发布更新说明与校验值，不直接提供成品 APK / ZIP 下载。**  
+> 请通过以下官方渠道获取签发好的正式成品包（解压后直接安装，与历史 `v1.x` 保持相同 V2 签名证书，支持直接覆盖升级，原有工作目录、原厂备份与日志完整保留）：
+
+- **迅雷网盘**：[点击前往下载](https://pan.xunlei.com/s/VP9m2tzEMijBHhRoL0UhRbhEA1?pwd=qpdk)（提取码：`qpdk`）
+- **官方交流 QQ 群**：**`861078054`**（群文件同步分发，遇到问题可直接在群内交流反馈）
+
+下载后可对照下表校验文件完整性：
 
 | 项目 | 参数 |
 | --- | --- |
@@ -125,20 +132,11 @@
 
 ### 从源码自行构建
 
-环境要求：**JDK 17+**、**Android SDK Platform 36**。
+本仓库遵循 GNU GPL-3.0 协议**完整公开全部项目源代码**（不提供开箱即用的一键打包脚本）。具备 Android 开发环境的开发者可使用 **Android Studio** 或本地 **Gradle** 环境（**JDK 17+**、**Android SDK Platform 36**，并按需配置本地签名密钥）自行导入工程、运行单元测试（`54` 个测试套件 / `306` 项用例）与构建 APK：
 
-```bash
-# 运行全部单元测试（54 个测试套件 / 306 项用例）
-./gradlew :app:testDebugUnitTest
-
-# 构建 Debug APK
-./gradlew :app:assembleDebug
-
-# 构建 Release APK（请先配置本机签名密钥或按需调整 app/build.gradle.kts）
-./gradlew :app:assembleRelease
-```
-
-Windows PowerShell 下也可使用隔离构建脚本 `tools/build-isolated.ps1`（自动读取 `JAVA_HOME` 与 `ANDROID_HOME`）。
+- 单元测试任务：`:app:testDebugUnitTest`
+- 调试包任务：`:app:assembleDebug`
+- 发布包任务：`:app:assembleRelease`（需自行配置本机签名证书或调整 `app/build.gradle.kts`）
 
 ---
 
