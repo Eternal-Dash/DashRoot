@@ -9,18 +9,36 @@ import kotlinx.coroutines.withContext
 
 internal enum class MoreAccess(val headline: String, val hint: String) {
     CHECKING("正在检查运行状态", "正在核对 DashRoot 授权"),
-    NO_ACTIVE_ROOT("未检测到活跃 Root", "完成 Root 构建后即可使用"),
+    NO_ACTIVE_ROOT("未检测到活跃 Root / 未被授权", "未 Root 请先创生构建；已有 Root 请先在管理器授权"),
     UNAUTHORIZED("未授权 Root", "请在管理器中为 DashRoot 授权"),
     UNVERIFIED("暂时无法确认", "请重新检查 Root 状态"),
-    UNSUPPORTED("当前方案暂不支持", "未能确认受支持的活跃管理器"),
+    UNSUPPORTED("当前管理器待确认", "请在下方确认当前方案"),
     GRANTED("已授权", "Root 授权可用"),
 }
 
 internal data class MoreAccessSnapshot(
-    val access: MoreAccess,
-    val inspection: ManagerInspection? = null,
+    val rootState: ContinuityRootState = ContinuityRootState.UNCHECKED,
+    val activeEvidence: Boolean = false,
+    val inspectionsByKind: Map<ManagerKind, ManagerInspection> = emptyMap(),
+    val automatic: ManagerDetection = ManagerDetection(),
+    val manualKind: ManagerKind? = null,
+    val suVersionCode: Long? = null,
 ) {
-    val allowed get() = access == MoreAccess.GRANTED && inspection != null
+    private val detection = when {
+        rootState != ContinuityRootState.GRANTED -> ManagerDetection()
+        manualKind != null -> ManagerDetection(manualKind, DetectionSource.MANUAL_OVERRIDE)
+        else -> automatic
+    }
+    val detectedKind get() = detection.kind
+    val detectionSource get() = detection.source
+    val activeKindConfirmed get() = detection.confirmed
+    val installedInspection = detectedKind?.let(inspectionsByKind::get)
+    val inspection get() = installedInspection
+    val access = MoreAccessPolicy.evaluate(rootState, activeEvidence, installedInspection != null)
+    val allowed get() = access == MoreAccess.GRANTED && installedInspection != null
+    // 手动纠正只决定展示与对照对象，不能单独作为写入凭据。
+    val identityVerified get() = allowed && automatic.confirmed && automatic.kind == detectedKind &&
+        installedInspection?.signerTrusted == true
 }
 
 internal object MoreAccessPolicy {
@@ -34,33 +52,39 @@ internal object MoreAccessPolicy {
             ContinuityRootState.TIMED_OUT, ContinuityRootState.CHECK_FAILED -> MoreAccess.UNVERIFIED
         }
 
+    // 兼容旧的单行版本解析接口。通用前缀不参与实时分支裁决。
     fun manager(version: String): ManagerKind? {
+        val kinds = ManagerIdentityPolicy.signatures(version)
+        if (kinds.isNotEmpty()) return kinds.singleOrNull()
         val name = version.trim().lowercase()
-        return when {
-            name.startsWith("sukisu") || name.startsWith("nova") -> ManagerKind.SUKISU_NOVA
-            name.contains("next") || name.contains("ksunext") -> ManagerKind.KERNELSU_NEXT
-            name.contains("bakasu") || name.contains("resukisu") -> ManagerKind.BAKASU
-            name.contains("finasu") -> ManagerKind.FINASU
-            name.startsWith("ksud ") || name.startsWith("kernelsu ") -> ManagerKind.KERNELSU
-            else -> null
-        }
+        return ManagerKind.KERNELSU.takeIf { name.startsWith("ksud ") || name.startsWith("kernelsu ") }
     }
 
-    /**
-     * 低占用实时检测：结合单次 `su -c` 采集的内核版本码（`su -V`）、分支标识（`su -v` / `ksud --version` /
-     * `boot-patch --help` / 运行时线索）与 `/data/adb/ksud` SHA-256，精确识别多管理器共存下真正正在运行的方案。
-     */
     suspend fun inspect(context: Context): MoreAccessSnapshot = withContext(Dispatchers.IO) {
-        val identity = readIdentity()
-        val activeEvidence = identity.probe == ContinuityRootState.NEEDS_AUTH && runCatching {
-            File("/proc/modules").useLines { lines -> lines.any { it.startsWith("kernelsu ") } }
-        }.getOrDefault(false)
-
-        val inspection = if (identity.probe == ContinuityRootState.GRANTED) {
-            resolveActiveInspection(context, identity)
-        } else null
-
-        MoreAccessSnapshot(evaluate(identity.probe, activeEvidence, inspection != null), inspection)
+        val probe = readIdentity()
+        if (probe.probe != ContinuityRootState.GRANTED) {
+            val active = probe.probe == ContinuityRootState.NEEDS_AUTH && runCatching {
+                File("/proc/modules").useLines { lines -> lines.any { it.startsWith("kernelsu ") } }
+            }.getOrDefault(false)
+            return@withContext MoreAccessSnapshot(probe.probe, active)
+        }
+        val manual = ManagerIdentityOverridePrefs.resolve(context, probe.suVersionCode)
+        val inspections = ManagerCatalog.enabledSpecs.associate { it.kind to inspectManager(context, it) }
+        // 部分版本的 get-manager 只返回 UID。仅查询该 UID，避免遍历目录和额外 su。
+        val identity = probe.managerUid?.let { uid ->
+            val packages = runCatching { context.packageManager.getPackagesForUid(uid) }.getOrNull()
+            probe.copy(uidPackages = packages?.toSet().orEmpty())
+        } ?: probe
+        val detection = ManagerIdentityPolicy.detect(inspections.values, identity) {
+            matchingHashes(context, inspections.values, identity.ksudSha256)
+        }
+        MoreAccessSnapshot(
+            rootState = probe.probe,
+            inspectionsByKind = inspections,
+            automatic = detection,
+            manualKind = manual?.kind,
+            suVersionCode = identity.suVersionCode,
+        )
     }
 
     internal data class RootIdentityProbe(
@@ -71,111 +95,39 @@ internal object MoreAccessPolicy {
         val helpLine: String = "",
         val ksudSha256: String? = null,
         val runtimeHint: String = "",
+        val managerUid: Int? = null,
+        val uidPackages: Set<String> = emptySet(),
     )
 
-    /**
-     * 纯匹配裁决逻辑（便于单元测试验证多管理器切换场景）：
-     * 1. 内核实时版本码（`su -V`）与已装管理器 `versionCode` 精确匹配（不受旧 `/data/adb/ksud` 残留影响）；
-     * 2. 运行时特征/分支关键字（优先精准识别 SukiSU Nova / KernelSU-Next / BakaSU / FinaSU，避免通用 `ksud` 抢匹配）；
-     * 3. `/data/adb/ksud` SHA-256 与各已装管理器原生 CLI `.so` 精确匹配；
-     * 4. `su -v` / `ksud --version` 主版本号与已装管理器 `versionName` 匹配；
-     * 5. 兜底匹配通用 KernelSU 或已签名主管理器。
-     */
     internal fun matchActiveCandidate(
         installedList: List<ManagerInspection>,
         identity: RootIdentityProbe,
         hashMatchedKind: ManagerKind? = null,
     ): ManagerInspection? {
-        if (installedList.isEmpty()) return null
-        if (installedList.size == 1) return installedList.single()
-
-        // 1. 优先内核实时版本码（su -V），直接反映当前启动镜像中实际生效的内核方案
-        val liveCode = identity.suVersionCode
-        if (liveCode != null && liveCode > 0L) {
-            val codeMatches = installedList.filter { it.installedVersionCode == liveCode }
-            if (codeMatches.size == 1) return codeMatches.single()
-        }
-
-        // 2. 运行时特征与分支专属关键字（先匹配衍生分支，避免通用 ksud 误抢）
-        val combined = listOf(
-            identity.runtimeHint,
-            identity.suVersionText,
-            identity.versionLine,
-            identity.helpLine,
-        ).joinToString("\n").lowercase()
-        val specificBranch = when {
-            combined.contains("com.sukisu.nova") || combined.contains("sukisu") || combined.contains("nova") ->
-                ManagerKind.SUKISU_NOVA
-            combined.contains("com.rifsxd.ksunext") || combined.contains("kernelsu next") || combined.contains("ksunext") ->
-                ManagerKind.KERNELSU_NEXT
-            combined.contains("com.resukisu.resukisu") || combined.contains("org.bakasu.bakasu") || combined.contains("bakasu") || combined.contains("resukisu") ->
-                ManagerKind.BAKASU
-            combined.contains("me.yuki.fina") || combined.contains("finasu") || combined.contains("folkzygisk") ->
-                ManagerKind.FINASU
-            combined.contains("me.weishu.kernelsu") ->
-                ManagerKind.KERNELSU
-            else -> null
-        }
-        if (specificBranch != null) {
-            installedList.firstOrNull { it.spec.kind == specificBranch }?.let { return it }
-        }
-
-        // 3. /data/adb/ksud SHA-256 与设备上已安装管理器原生 CLI 精确比对
-        if (hashMatchedKind != null) {
-            installedList.firstOrNull { it.spec.kind == hashMatchedKind }?.let { return it }
-        }
-
-        // 4. 结合 su -v / ksud --version 输出主版本号精确匹配（如 3.0.0 / 3.3.2 / 3.4.2 / 1.0.0 / 2.2.0）
-        val versionSources = listOf(identity.suVersionText, identity.versionLine)
-        val verRegex = Regex("""\b(\d+\.\d+(?:\.\d+)*)\b""")
-        for (src in versionSources) {
-            val verMatch = verRegex.find(src)?.groupValues?.get(1) ?: continue
-            val verMatches = installedList.filter { ins ->
-                ins.installedVersionName?.trim()?.trimStart('v', 'V') == verMatch
-            }
-            if (verMatches.size == 1) return verMatches.single()
-        }
-
-        // 5. 若仅输出通用 ksud/kernelsu 前缀且未命中衍生分支，再归属 KernelSU
-        val genericKind = manager(identity.suVersionText) ?: manager(identity.versionLine)
-        if (genericKind != null) {
-            installedList.firstOrNull { it.spec.kind == genericKind }?.let { return it }
-        }
-
-        return installedList.firstOrNull { it.signerTrusted == true } ?: installedList.first()
+        val detection = ManagerIdentityPolicy.detect(installedList, identity) { setOfNotNull(hashMatchedKind) }
+        return installedList.singleOrNull { it.spec.kind == detection.kind }
     }
 
-    internal fun resolveActiveInspection(context: Context, identity: RootIdentityProbe): ManagerInspection? {
-        val installedList = ManagerCatalog.enabledSpecs
-            .map { spec -> inspectManager(context, spec) }
-            .filter {
-                it.status != ManagerInstallStatus.MISSING && it.status != ManagerInstallStatus.QUERY_RESTRICTED
-            }
-        if (installedList.isEmpty()) return null
-        if (installedList.size == 1) return installedList.single()
-
-        val liveHash = identity.ksudSha256?.takeIf { it.length == 64 }
-        val hashMatchedKind = if (liveHash != null) {
-            installedList.firstOrNull { ins ->
-                val found = AndroidKsudLocator.locate(
-                    context = context,
-                    spec = ins.spec,
-                    policy = KsudPolicy.INSTALLED_ONLY,
-                    allowPrAndCustomSigner = true,
-                ) as? KsudResolution.Found
-                found != null && found.located.sha256.equals(liveHash, ignoreCase = true)
-            }?.spec?.kind
-        } else null
-
-        return matchActiveCandidate(installedList, identity, hashMatchedKind)
+    private fun matchingHashes(
+        context: Context,
+        inspections: Collection<ManagerInspection>,
+        hash: String?,
+    ): Set<ManagerKind> {
+        if (hash == null) return emptySet()
+        return inspections.filter { it.signerTrusted == true }.mapNotNull { inspection ->
+            val found = AndroidKsudLocator.locate(
+                context, inspection.spec, KsudPolicy.INSTALLED_ONLY,
+            ) as? KsudResolution.Found
+            inspection.spec.kind.takeIf { found?.located?.sha256.equals(hash, ignoreCase = true) }
+        }.toSet()
     }
 
     /**
      * 使用带显式字段前缀的单次只读 `su -c` 探测，彻底避免某条命令输出为空导致的行号错位。
-     * 同时采集实时内核版本码（su -V）、分支描述（su -v）、ksud 版本与 SHA-256 及轻量目录线索。
+     * 同时采集实时内核版本码（su -V）、分支描述（su -v）、ksud 版本与 SHA-256 及管理器 UID 线索。
      */
     internal fun parseTaggedProbeOutput(exitCode: Int, lines: List<String>): RootIdentityProbe {
-        var uid = ""
+        var uid: String? = null
         var suCode: Long? = null
         var suVer = ""
         var ksudVer = ""
@@ -186,10 +138,13 @@ internal object MoreAccessPolicy {
         for (raw in lines) {
             val line = raw.trim()
             when {
-                line.startsWith("UID=") -> uid = line.removePrefix("UID=").trim()
+                line.startsWith("UID=") -> {
+                    if (uid != null) return RootIdentityProbe(ContinuityRootState.CHECK_FAILED)
+                    uid = line.removePrefix("UID=").trim()
+                }
                 line.startsWith("SU_V=") -> {
                     val v = line.removePrefix("SU_V=").trim()
-                    suCode = Regex("""\b(\d{4,6})\b""").find(v)?.groupValues?.get(1)?.toLongOrNull()
+                    suCode = v.toLongOrNull()?.takeIf { it > 0 }
                 }
                 line.startsWith("SU_VER=") -> suVer = line.removePrefix("SU_VER=").trim()
                 line.startsWith("KSUD_VER=") -> ksudVer = line.removePrefix("KSUD_VER=").trim()
@@ -204,7 +159,7 @@ internal object MoreAccessPolicy {
             }
         }
 
-        return if (isRootIdentity(exitCode, uid)) {
+        return if (isRootIdentity(exitCode, uid.orEmpty())) {
             RootIdentityProbe(
                 probe = ContinuityRootState.GRANTED,
                 suVersionCode = suCode,
@@ -213,6 +168,10 @@ internal object MoreAccessPolicy {
                 helpLine = ksudHelp,
                 ksudSha256 = ksudSha,
                 runtimeHint = hints.joinToString(" "),
+                managerUid = hints.singleOrNull()?.let {
+                    Regex("""(?i)(?:(?:manager[ _-]?)?uid\s*[:=]\s*)?(\d+)""")
+                        .matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { uid -> uid > 0 }
+                },
             )
         } else if (exitCode == 1 || exitCode == 13 || exitCode == 126) {
             RootIdentityProbe(ContinuityRootState.USER_DENIED)
@@ -247,6 +206,8 @@ internal object MoreAccessPolicy {
             val lines = process.inputStream.bufferedReader().readLines()
             val exit = process.exitValue()
             parseTaggedProbeOutput(exit, lines)
+        } catch (_: IOException) {
+            RootIdentityProbe(ContinuityRootState.CHECK_FAILED)
         } finally {
             if (process.isAlive) process.destroyForcibly()
             process.inputStream.close()

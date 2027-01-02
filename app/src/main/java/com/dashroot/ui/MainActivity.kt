@@ -179,7 +179,8 @@ fun DashRootApp(restoredInstance: Boolean = false, darkOverride: Boolean? = null
     var pageName by rememberSaveable { mutableStateOf(Page.OVERVIEW.name) }
     var manager by rememberSaveable { mutableStateOf("KernelSU") }
     var version by rememberSaveable { mutableStateOf(deviceInfo.zuxosVersion ?: "未检测到") }
-    val dark = darkOverride ?: isSystemInDarkTheme()
+    // 默认始终为极简白色外观（不再自动跟随系统深浅色），仅在用户手动切换设置后生效
+    val dark = darkOverride ?: false
     var progress by rememberSaveable { mutableIntStateOf(0) }
     var stepState by rememberSaveable { mutableStateOf("READY") }
     var confirmReset by remember { mutableStateOf(false) }

@@ -52,7 +52,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -106,9 +105,16 @@ import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.sin
 
+private val ManagerInspection.versionLabel: String
+    get() = if (!SchemeSwitchRepository.isManagerPresent(this)) installedDisplay else {
+        val version = installedVersionName?.trim()?.trimStart('v', 'V').orEmpty()
+        if (version.isEmpty()) "已安装" else "v$version" + (installedVersionCode?.let { " ($it)" } ?: "")
+    }
+
 internal enum class MoreToolGlyph {
     SCHEME_UPDATE,
     SCHEME_SWITCH,
+    KPM_MANAGER,
 }
 
 internal data class MoreToolEntry(
@@ -131,6 +137,7 @@ private enum class MoreSubpage {
     OVERVIEW,
     SCHEME_UPDATE,
     SCHEME_SWITCH,
+    KPM_MANAGER,
 }
 
 private data class SchemeHeroCopy(
@@ -164,13 +171,36 @@ internal fun MoreScreen(
     var subpage by rememberSaveable { mutableStateOf(MoreSubpage.OVERVIEW) }
     var switchTargetKind by rememberSaveable { mutableStateOf<ManagerKind?>(null) }
     var inspectionRevision by remember { mutableIntStateOf(0) }
-    var accessSnapshot by remember { mutableStateOf(MoreAccessSnapshot(MoreAccess.CHECKING)) }
+    var probe by remember { mutableStateOf(MoreAccessSnapshot()) }
+    val manual by ManagerIdentityOverridePrefs.state.collectAsState()
+    val debugBypass by DebugBypassPrefs.state.collectAsState()
+    val accessSnapshot = remember(probe, manual, debugBypass) {
+        val merged = probe.copy(manualKind = manual?.kind)
+        if (!merged.allowed && debugBypass && merged.rootState != ContinuityRootState.UNCHECKED) {
+            val fallbackKind = merged.detectedKind
+                ?: merged.inspectionsByKind.values.firstOrNull { SchemeSwitchRepository.isManagerPresent(it) }?.spec?.kind
+                ?: ManagerKind.KERNELSU
+            val fallbackMap = if (merged.inspectionsByKind.isNotEmpty()) {
+                merged.inspectionsByKind
+            } else {
+                ManagerCatalog.enabledSpecs.associate { it.kind to ManagerInspection(ManagerInstallStatus.MISSING, spec = it) }
+            }
+            merged.copy(
+                rootState = ContinuityRootState.GRANTED,
+                inspectionsByKind = fallbackMap,
+                automatic = ManagerDetection(fallbackKind, DetectionSource.SINGLE_INSTALLED_WEAK),
+            )
+        } else {
+            merged
+        }
+    }
     var gateDialogFeature by remember { mutableStateOf<String?>(null) }
     var noManagerNotice by remember { mutableStateOf(false) }
     var pickerManagers by remember { mutableStateOf<List<InstalledRootManager>?>(null) }
-    val debugBypass by DebugBypassPrefs.state.collectAsState()
-    val activeKindForMore = accessSnapshot.inspection?.spec?.kind ?: ManagerKind.KERNELSU
-    val activeUpdateState by ManagerUpdateRepository.observe(activeKindForMore).collectAsState()
+    var manualOverrideDialogOpen by remember { mutableStateOf(false) }
+    val activeUpdateState = accessSnapshot.detectedKind?.let {
+        ManagerUpdateRepository.observe(it).collectAsState().value
+    }
 
     LaunchedEffect(Unit) {
         DebugBypassPrefs.load(context.applicationContext)
@@ -186,36 +216,16 @@ internal fun MoreScreen(
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
 
-    // 低占用实时检测：每次切换到「更多」、在子页间切换或回到前台时触发一次，并做 600ms 轻防抖。
-    var lastInspectMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(tabSelected, subpage, inspectionRevision, debugBypass) {
+    // 同一轮前台检查只采样一次。切换子页、修改身份和刷新云端数据复用快照。
+    LaunchedEffect(tabSelected, inspectionRevision) {
+        if (tabSelected) probe = MoreAccessPolicy.inspect(context.applicationContext)
+    }
+
+    LaunchedEffect(tabSelected, accessSnapshot) {
         if (!tabSelected) return@LaunchedEffect
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (lastInspectMs > 0L && now - lastInspectMs < 600L && accessSnapshot.access != MoreAccess.CHECKING) {
-            return@LaunchedEffect
-        }
-        lastInspectMs = now
-        val raw = MoreAccessPolicy.inspect(context.applicationContext)
-        val latest = if (!raw.allowed && debugBypass) {
-            val fallbackIns = withContext(Dispatchers.IO) {
-                ManagerCatalog.enabledSpecs
-                    .map { inspectManager(context.applicationContext, it) }
-                    .firstOrNull {
-                        it.status != ManagerInstallStatus.MISSING && it.status != ManagerInstallStatus.QUERY_RESTRICTED
-                    }
-                    ?: inspectManager(context.applicationContext, ManagerCatalog.KERNELSU)
-            }
-            MoreAccessSnapshot(MoreAccess.GRANTED, fallbackIns)
-        } else {
-            raw
-        }
-        accessSnapshot = latest
-        // 若恢复到子页时已失去授权，自动回退到概览页防止绕过门禁。
-        if (!latest.allowed && latest.access != MoreAccess.CHECKING && subpage != MoreSubpage.OVERVIEW) {
-            subpage = MoreSubpage.OVERVIEW
-        }
-        // 授权后若尚未拉取过当前活跃管理器的云端发布，轻触一次缓存/刷新（5 款管理器同等待遇）。
-        val activeKind = latest.inspection?.spec?.kind
+        val latest = accessSnapshot
+        if (!latest.allowed && latest.access != MoreAccess.CHECKING) subpage = MoreSubpage.OVERVIEW
+        val activeKind = latest.detectedKind
         val activeSpec = activeKind?.let { ManagerCatalog.spec(it) }
         if (latest.allowed && activeKind != null && activeSpec?.updateSpec?.enabled == true) {
             val st = ManagerUpdateRepository.observe(activeKind).value
@@ -254,9 +264,9 @@ internal fun MoreScreen(
         val allowed = accessSnapshot.allowed
         val activeInspection = accessSnapshot.inspection
         val activeSpec = activeInspection?.spec
-        val release = activeUpdateState.latestRelease
+        val release = activeUpdateState?.latestRelease
 
-        val updateEntry = if (!allowed || activeSpec == null) {
+        val updateEntry = if (!allowed || activeSpec == null || activeUpdateState == null) {
             MoreToolEntry(
                 id = "scheme_update",
                 title = "方案更新",
@@ -279,13 +289,7 @@ internal fun MoreScreen(
             )
         } else {
             val cloudEnabled = activeSpec.updateSpec?.enabled == true
-            val installedVer = activeInspection.installedVersionName?.trim().orEmpty().let { v ->
-                when {
-                    v.startsWith("v", ignoreCase = true) -> v
-                    v.isNotEmpty() -> "v$v"
-                    else -> "已安装"
-                }
-            }
+            val installedVer = activeInspection.versionLabel
             val hasCloudUpdate = cloudEnabled && release != null && activeUpdateState.verdict == UpgradeVerdict.UPDATE_AVAILABLE
             val updateBadge = when {
                 !cloudEnabled -> "暂未开放"
@@ -354,7 +358,7 @@ internal fun MoreScreen(
                 statusBadge = "就绪",
                 highlightBadge = true,
                 metaLabel = "当前方案",
-                metaValue = "${activeSpec.displayName} · 正在工作",
+                metaValue = "${activeSpec.displayName} · ${accessSnapshot.detectionSource.label}",
                 secondaryMetaLabel = "可切目标",
                 secondaryMetaValue = "5 款 KSU 系管理器",
                 enabled = true,
@@ -363,6 +367,34 @@ internal fun MoreScreen(
         }
 
         listOf(updateEntry, switchEntry)
+    }
+
+    val kernelTools = remember(accessSnapshot) {
+        val allowed = accessSnapshot.allowed
+        listOf(
+            MoreToolEntry(
+                id = "kpm_manager",
+                title = "KPM 内核模块",
+                headline = if (allowed) "原生内核引擎" else accessSnapshot.access.headline,
+                subtitle = if (allowed) "临时加载、持久自启与静态嵌入统一托管" else accessSnapshot.access.hint,
+                glyph = MoreToolGlyph.KPM_MANAGER,
+                statusBadge = if (allowed) "已就绪" else null,
+                highlightBadge = allowed,
+                metaLabel = "加载方式",
+                metaValue = "临时 / 持久 / 嵌入",
+                secondaryMetaLabel = "安全护盾",
+                secondaryMetaValue = "boot 自动 AOSP 重签",
+                enabled = true,
+                onClick = {
+                    if (allowed) {
+                        subpage = MoreSubpage.KPM_MANAGER
+                    } else if (accessSnapshot.access != MoreAccess.CHECKING) {
+                        noManagerNotice = false
+                        gateDialogFeature = "KPM 内核模块"
+                    }
+                },
+            ),
+        )
     }
 
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
@@ -393,26 +425,48 @@ internal fun MoreScreen(
         },
         label = "more-subpage-switch",
     ) { active ->
-        val switch = active == MoreSubpage.SCHEME_SWITCH
+        val noOuterScroll = active == MoreSubpage.SCHEME_SWITCH || active == MoreSubpage.SCHEME_UPDATE
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.widthIn(max = 1050.dp).fillMaxSize()
-                    .then(if (switch) Modifier else Modifier.verticalScroll(rememberScrollState()))
-                    .padding(horizontal = if (wide) 38.dp else 20.dp, vertical = if (wide) 24.dp else 18.dp)
+                    .then(if (noOuterScroll) Modifier else Modifier.verticalScroll(rememberScrollState()))
+                    .padding(
+                        horizontal = if (wide) 38.dp else 20.dp,
+                        vertical = if (active == MoreSubpage.SCHEME_UPDATE) {
+                            if (wide) 20.dp else 14.dp
+                        } else {
+                            if (wide) 24.dp else 18.dp
+                        },
+                    )
             ) {
                 when (active) {
-                    MoreSubpage.OVERVIEW -> MoreOverviewContent(resolvedTools, everSelected)
-                    MoreSubpage.SCHEME_UPDATE -> SchemeUpdateSubpage(
-                        onBack = { subpage = MoreSubpage.OVERVIEW },
-                    )
-                    MoreSubpage.SCHEME_SWITCH -> SchemeSwitchSubpage(
+                    MoreSubpage.OVERVIEW -> {
+                        MoreOverviewContent(
+                            tools = resolvedTools,
+                            kernelTools = if (tools == null) kernelTools else emptyList(),
+                            everSelected = everSelected,
+                        )
+                    }
+                    MoreSubpage.SCHEME_UPDATE -> accessSnapshot.installedInspection?.let { inspection ->
+                        SchemeUpdateSubpage(
+                            activeInspection = inspection,
+                            identityVerified = accessSnapshot.allowed,
+                            onBack = { subpage = MoreSubpage.OVERVIEW },
+                        )
+                    }
+                    MoreSubpage.SCHEME_SWITCH -> if (accessSnapshot.allowed) SchemeSwitchSubpage(
+                        access = accessSnapshot,
+                        envRevision = inspectionRevision,
                         device = device,
                         selectedTargetKind = switchTargetKind,
                         onSelectedTargetKindChange = { switchTargetKind = it },
                         onBack = { subpage = MoreSubpage.OVERVIEW },
                     )
+                    MoreSubpage.KPM_MANAGER -> if (accessSnapshot.allowed) KpmManagerSubpage(
+                        onBack = { subpage = MoreSubpage.OVERVIEW },
+                    )
                 }
-                if (!switch) Spacer(Modifier.height(28.dp))
+                if (!noOuterScroll) Spacer(Modifier.height(28.dp))
             }
         }
     }
@@ -437,6 +491,20 @@ internal fun MoreScreen(
                 gateDialogFeature = null
                 inspectionRevision++
             },
+            onManualOverride = if (accessSnapshot.access == MoreAccess.UNSUPPORTED) {
+                {
+                    gateDialogFeature = null
+                    noManagerNotice = false
+                    manualOverrideDialogOpen = true
+                }
+            } else null,
+        )
+    }
+
+    if (manualOverrideDialogOpen) {
+        LaunchCorrectionDialog(
+            snapshot = accessSnapshot,
+            onDismiss = { manualOverrideDialogOpen = false },
         )
     }
 
@@ -455,6 +523,7 @@ internal fun MoreScreen(
 @Composable
 private fun MoreOverviewContent(
     tools: List<MoreToolEntry>,
+    kernelTools: List<MoreToolEntry> = emptyList(),
     everSelected: Boolean,
 ) {
     Column(Modifier.fillMaxWidth()) {
@@ -541,6 +610,77 @@ private fun MoreOverviewContent(
                 }
             }
         }
+
+        if (kernelTools.isNotEmpty()) {
+            Spacer(Modifier.height(18.dp))
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp)
+                        .moreReveal(index = 3, revealed = everSelected, travelDp = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "「内核扩展」",
+                        color = P.ink,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.2).sp,
+                    )
+                    Text(
+                        text = "KERNEL EXTENSIONS",
+                        color = P.sub.copy(alpha = 0.65f),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 1.1.sp,
+                    )
+                }
+
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val twoColumn = maxWidth >= 680.dp
+                    if (twoColumn) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            kernelTools.chunked(2).forEachIndexed { rowIdx, pair ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min)
+                                        .moreReveal(index = 4 + rowIdx, revealed = everSelected, travelDp = 14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    pair.forEach { entry ->
+                                        MoreToolTileCard(
+                                            entry = entry,
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        )
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            kernelTools.forEachIndexed { idx, entry ->
+                                MoreToolTileCard(
+                                    entry = entry,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .moreReveal(index = 4 + idx.coerceAtMost(3), revealed = everSelected, travelDp = 12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -552,6 +692,8 @@ private fun MoreOverviewContent(
  */
 @Composable
 private fun SchemeUpdateSubpage(
+    activeInspection: ManagerInspection,
+    identityVerified: Boolean,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -561,17 +703,16 @@ private fun SchemeUpdateSubpage(
     val requestContinuityBuild = LocalRequestContinuityBuild.current
 
     var revision by remember { mutableIntStateOf(0) }
-    var activeInspection by remember { mutableStateOf<ManagerInspection?>(null) }
-    var activeRootPresent by remember { mutableStateOf(false) }
-    var activeCachedBundle by remember { mutableStateOf<VerifiedManagerBundle?>(null) }
+    var activeCachedBundle by remember(activeInspection) { mutableStateOf<VerifiedManagerBundle?>(null) }
     var deviceKmi by remember { mutableStateOf<String?>(null) }
     var showReleaseLinkDialog by remember { mutableStateOf(false) }
     var showDetailDialog by remember { mutableStateOf(false) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
     var fullChangelogSnapshot by remember { mutableStateOf<Triple<String, String, List<String>>?>(null) }
     var updateBtnCenter by remember { mutableStateOf(Offset.Zero) }
 
-    val activeKind: ManagerKind = activeInspection?.spec?.kind ?: ManagerKind.KERNELSU
-    val selectedSpec = ManagerCatalog.spec(activeKind)
+    val selectedSpec = activeInspection.spec
+    val activeKind = selectedSpec.kind
     val activeState by ManagerUpdateRepository.observe(activeKind).collectAsState()
     val cloudSupported = selectedSpec.updateSpec != null && selectedSpec.updateSpec.enabled
 
@@ -602,26 +743,12 @@ private fun SchemeUpdateSubpage(
         }
     }
 
-    LaunchedEffect(revision, activeKind, activeState.latestRelease?.apkAsset, activeState.latestRelease?.versionCode) {
-        val (resolvedIns, rootActive, bundle) = withContext(Dispatchers.IO) {
-            val snap = MoreAccessPolicy.inspect(context.applicationContext)
-            val ins = snap.inspection ?: ManagerCatalog.enabledSpecs
-                .map { inspectManager(context.applicationContext, it) }
-                .firstOrNull {
-                    it.status != ManagerInstallStatus.MISSING && it.status != ManagerInstallStatus.QUERY_RESTRICTED
-                }
-                ?: inspectManager(context.applicationContext, ManagerCatalog.KERNELSU)
-            val targetKind = ins.spec.kind
-            val stateNow = ManagerUpdateRepository.observe(targetKind).value
-            val targetCode = stateNow.latestRelease?.versionCode ?: ins.installedVersionCode
-            val cached = if (ins.spec.updateSpec?.enabled == true) {
-                ManagerUpdateRepository.findVerifiedBundle(context, targetKind, expectedVersionCode = targetCode)
-            } else null
-            Triple(ins, snap.access == MoreAccess.GRANTED, cached)
+    LaunchedEffect(revision, activeInspection, activeState.latestRelease?.apkAsset, activeState.latestRelease?.versionCode) {
+        activeCachedBundle = withContext(Dispatchers.IO) {
+            val code = activeState.latestRelease?.versionCode ?: activeInspection.installedVersionCode
+            if (cloudSupported) ManagerUpdateRepository.findVerifiedBundle(context, activeKind, expectedVersionCode = code)
+            else null
         }
-        activeInspection = resolvedIns
-        activeRootPresent = rootActive
-        activeCachedBundle = bundle
     }
 
     DisposableEffect(owner, activeKind, cloudSupported) {
@@ -640,7 +767,6 @@ private fun SchemeUpdateSubpage(
     }
 
     val release = activeState.latestRelease
-    val installedMissing = activeInspection?.status == ManagerInstallStatus.MISSING
     val isVerdictBlocked = activeState.verdict == UpgradeVerdict.UNVERIFIED_ASSET ||
         activeState.verdict == UpgradeVerdict.VERSION_CONFLICT
     val hasUpdate = cloudSupported && release != null && !isVerdictBlocked &&
@@ -685,16 +811,7 @@ private fun SchemeUpdateSubpage(
         else -> SchemeHeroCopy("Checking for updates", "正在获取版本信息...")
     }
 
-    val fromVersionShort = remember(activeInspection, installedMissing) {
-        val ins = activeInspection
-        if (installedMissing || ins == null) {
-            "未安装"
-        } else {
-            val v = ins.installedVersionName?.trim().orEmpty()
-            val vText = if (v.startsWith("v", ignoreCase = true)) v else if (v.isNotEmpty()) "v$v" else "已安装"
-            "$vText (${ins.installedVersionCode ?: "-"})"
-        }
-    }
+    val fromVersionShort = activeInspection.versionLabel
     val toVersionShort = remember(release, selectedSpec) {
         when {
             release != null -> "v${release.versionName} (${release.versionCode})"
@@ -712,29 +829,40 @@ private fun SchemeUpdateSubpage(
         )
     }
 
-    Column(Modifier.fillMaxWidth()) {
-        // 顶部极简返回 + 「方案更新」大标题（右上角已移除多余方案切换项）
+    Column(Modifier.fillMaxSize()) {
+        // 顶部极简返回 + 「方案更新」大标题 + 右侧「历史版本」时间轴入口
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            MoreBackButton(onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onBack()
-            })
-            Text(
-                text = "方案更新",
-                modifier = Modifier.semantics { heading() },
-                color = P.ink,
-                fontSize = 28.sp,
-                lineHeight = 34.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.8).sp,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                MoreBackButton(onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onBack()
+                })
+                Text(
+                    text = "方案更新",
+                    modifier = Modifier.semantics { heading() },
+                    color = P.ink,
+                    fontSize = 27.sp,
+                    lineHeight = 33.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.8).sp,
+                )
+            }
+            if (cloudSupported) {
+                SchemeHistoryActionPill(
+                    enabled = true,
+                    onClick = { showHistoryDialog = true },
+                )
+            }
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(14.dp))
 
         // 上方核心黑色大卡片（放大 Update、实字放大英文状态且不与波浪相交、真实官方桌面图标）
         SchemeUpdateHeroBanner(
@@ -744,11 +872,12 @@ private fun SchemeUpdateSubpage(
             accelerated = activeState.checking,
         )
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
         // 下方双卡片区域：左略长「更新日志」（阴影白卡 + 内嵌可滚正文 + 底部紧凑查看完整日志），右略短「方案版本与操作」
-        val canUpdateNow = canOfferManagerUpdate(activeState, activeInspection, verification)
+        val canUpdateNow = identityVerified && canOfferManagerUpdate(activeState, activeInspection, verification)
         val primaryBtnLabel = when {
+            !identityVerified -> "仅供对照"
             !cloudSupported -> "暂未开放"
             isVerdictBlocked -> "校验异常"
             canUpdateNow -> "更新构建"
@@ -787,13 +916,19 @@ private fun SchemeUpdateSubpage(
             }
         }
 
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(bottom = 18.dp),
+        ) {
             val twoCards = maxWidth >= 600.dp
+            val cappedCardH = maxHeight.coerceAtMost(316.dp).coerceAtLeast(248.dp)
             if (twoCards) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
+                        .height(cappedCardH),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     ChangelogShadowCard(
@@ -807,7 +942,7 @@ private fun SchemeUpdateSubpage(
                     VersionInsetActionCard(
                         spec = selectedSpec,
                         inspection = activeInspection,
-                        activeRootPresent = activeRootPresent,
+                        activeRootPresent = identityVerified,
                         release = release,
                         hasUpdate = canUpdateNow,
                         stretch = twoCards,
@@ -827,19 +962,22 @@ private fun SchemeUpdateSubpage(
                     )
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                     ChangelogShadowCard(
                         versionBadge = versionBadgeText,
                         lines = parsedChangelog,
                         showFullLogAction = canOpenFullLog,
                         onOpenFullLog = onOpenFullChangelog,
                         onOpenReleasePage = { showReleaseLinkDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().height(256.dp),
                     )
                     VersionInsetActionCard(
                         spec = selectedSpec,
                         inspection = activeInspection,
-                        activeRootPresent = activeRootPresent,
+                        activeRootPresent = identityVerified,
                         release = release,
                         hasUpdate = canUpdateNow,
                         stretch = twoCards,
@@ -860,6 +998,16 @@ private fun SchemeUpdateSubpage(
                 }
             }
         }
+    }
+
+    if (showHistoryDialog) {
+        SchemeReleaseHistoryDialog(
+            spec = selectedSpec,
+            installedVersionCode = activeInspection.installedVersionCode,
+            installedVersionName = activeInspection.installedVersionName,
+            latestTagName = release?.tagName,
+            onDismiss = { showHistoryDialog = false },
+        )
     }
 
     fullChangelogSnapshot?.let { (dlgTitle, dlgVersion, dlgLines) ->
@@ -1045,17 +1193,16 @@ private fun ChangelogShadowCard(
             }
         }
 
-        // 内嵌微色差可滚动正文区域（保持高度几乎不缩水，下方附紧凑「查看完整日志」入口）
+        // 内嵌微色差可滚动正文区域（自适应卡片剩余高度，零外层溢出，下方附紧凑「查看完整日志」入口）
         val insetShape = RoundedCornerShape(16.dp)
         Box(
             Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
-                .heightIn(min = 176.dp, max = 212.dp)
+                .weight(1f)
                 .clip(insetShape)
                 .background(insetBg)
                 .border(1.dp, insetBorder, insetShape)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             LocalSwap(lines, modifier = Modifier.fillMaxWidth()) { shownLines ->
                 Column(
@@ -1330,9 +1477,9 @@ private fun VersionInsetActionCard(
                     label = "当前环境",
                     value = when {
                         inspection == null -> "读取中…"
-                        inspection.status == ManagerInstallStatus.MISSING -> "未安装"
+                        !SchemeSwitchRepository.isManagerPresent(inspection) -> inspection.installedDisplay
                         else -> (inspection.installedVersionName ?: "已安装") +
-                            if (activeRootPresent) " · 已激活" else " · 未激活"
+                            if (activeRootPresent) " · 已激活" else " · 待核实"
                     },
                 )
                 SchemeMetaRow(
@@ -1396,6 +1543,7 @@ private fun SchemeUpdateHeroBanner(
     copy: SchemeHeroCopy,
     accelerated: Boolean,
 ) {
+
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
     var wavePhase by remember { mutableFloatStateOf(0f) }
     val targetSpeed by animateFloatAsState(
@@ -1427,7 +1575,7 @@ private fun SchemeUpdateHeroBanner(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(226.dp)
+            .height(190.dp)
             .shadow(
                 elevation = 8.dp,
                 shape = shape,
@@ -1858,6 +2006,7 @@ private fun MoreCompactPillButton(
     onClick: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
+
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -2149,6 +2298,7 @@ private fun SchemeMetaRow(label: String, value: String, prominent: Boolean = fal
 
 @Composable
 internal fun MoreBackButton(onClick: () -> Unit) {
+
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -2227,6 +2377,7 @@ private fun MoreToolTileCard(
     entry: MoreToolEntry,
     modifier: Modifier = Modifier,
 ) {
+
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
     val haptic = LocalHapticFeedback.current
     val isDark = P.bg.red < 0.5f
@@ -2423,55 +2574,6 @@ private fun MoreStatusPill(label: String, highlighted: Boolean = false) {
     }
 }
 
-private data class WorkingRootState(
-    val active: Boolean = false,
-    val grantedToApp: Boolean = false,
-    val kind: ManagerKind? = null,
-)
-
-/**
- * 识别当前真正赋予 DashRoot 权限、正在工作的单一 Root 方案（即使安装多个管理器也绝不归类为“多管理器”）。
- */
-private fun detectWorkingRootState(
-    ksuInstalled: Boolean,
-    novaInstalled: Boolean,
-): WorkingRootState {
-    val suProbe = runCatching {
-        val cmd = "id; (/data/adb/ksud --version || /data/adb/ksu/bin/ksud --version || true) 2>&1"
-        val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
-        val finished = proc.waitFor(1400, java.util.concurrent.TimeUnit.MILLISECONDS)
-        if (!finished) {
-            proc.destroyForcibly()
-            null
-        } else {
-            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            if (proc.exitValue() == 0 && out.contains("uid=0")) out else null
-        }
-    }.getOrNull()
-
-    if (suProbe != null) {
-        val lower = suProbe.lowercase(java.util.Locale.ROOT)
-        val kind = when {
-            lower.contains("sukisu") || lower.contains("nova") -> ManagerKind.SUKISU_NOVA
-            ksuInstalled -> ManagerKind.KERNELSU
-            novaInstalled -> ManagerKind.SUKISU_NOVA
-            else -> null
-        }
-        return WorkingRootState(active = true, grantedToApp = true, kind = kind)
-    }
-
-    val modules = runCatching { java.io.File("/proc/modules").takeIf { it.canRead() }?.readText() }.getOrNull().orEmpty()
-    if (modules.contains("kernelsu")) {
-        val fallbackKind = when {
-            ksuInstalled -> ManagerKind.KERNELSU
-            novaInstalled -> ManagerKind.SUKISU_NOVA
-            else -> null
-        }
-        return WorkingRootState(active = true, grantedToApp = false, kind = fallbackKind)
-    }
-    return WorkingRootState(active = false, grantedToApp = false, kind = null)
-}
-
 @Composable
 private fun MoreToolGlyphIcon(
     glyph: MoreToolGlyph,
@@ -2525,6 +2627,35 @@ private fun MoreToolGlyphIcon(
                 }
                 drawPath(leftHead, tint, style = stroke)
             }
+            MoreToolGlyph.KPM_MANAGER -> {
+                // 极简单色内核芯片与四向引脚图标
+                val inset = w * 0.24f
+                val box = w * 0.52f
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(inset, inset),
+                    size = Size(box, box),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.12f, w * 0.12f),
+                    style = stroke,
+                )
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.08f,
+                    center = Offset(w * 0.5f, h * 0.5f),
+                )
+                val p1 = w * 0.38f
+                val p2 = w * 0.62f
+                // 上下引脚
+                drawLine(tint, Offset(p1, h * 0.08f), Offset(p1, inset), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(p2, h * 0.08f), Offset(p2, inset), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(p1, inset + box), Offset(p1, h * 0.92f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(p2, inset + box), Offset(p2, h * 0.92f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                // 左右引脚
+                drawLine(tint, Offset(w * 0.08f, p1), Offset(inset, p1), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.08f, p2), Offset(inset, p2), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(inset + box, p1), Offset(w * 0.92f, p1), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(inset + box, p2), Offset(w * 0.92f, p2), strokeWidth = stroke.width, cap = StrokeCap.Round)
+            }
         }
     }
 }
@@ -2535,6 +2666,7 @@ private fun Modifier.moreReveal(
     revealed: Boolean,
     travelDp: Dp = 14.dp,
 ): Modifier {
+
     val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
     val progress = remember { Animatable(if (reducedMotion || revealed) 1f else 0f) }
     LaunchedEffect(revealed, reducedMotion) {

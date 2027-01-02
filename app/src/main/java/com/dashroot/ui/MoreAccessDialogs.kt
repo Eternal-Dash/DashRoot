@@ -60,27 +60,28 @@ internal fun MoreAccessGateDialog(
     onGoHome: () -> Unit,
     onOpenManagers: () -> Unit,
     onRecheck: () -> Unit,
+    onManualOverride: (() -> Unit)? = null,
 ) {
     val isDark = P.bg.red < 0.5f
     val title = when {
         noManagerFoundNotice -> "未找到可打开的管理器"
-        access == MoreAccess.NO_ACTIVE_ROOT -> "请先完成 Root 构建"
+        access == MoreAccess.NO_ACTIVE_ROOT -> "未检测到活跃 Root / 未被授权"
         access == MoreAccess.UNAUTHORIZED -> "需要 Root 授权"
         access == MoreAccess.UNVERIFIED -> "暂时无法确认 Root 状态"
-        access == MoreAccess.UNSUPPORTED -> "当前方案暂不支持"
+        access == MoreAccess.UNSUPPORTED -> "当前管理器待确认"
         else -> "正在检查运行状态"
     }
     val message = when {
         noManagerFoundNotice ->
             "未能检测到已安装的已知 Root 管理器。如果您使用了隐藏或更名的管理器，请手动打开并为 DashRoot 开启授权，返回后将自动重新检查。"
         access == MoreAccess.NO_ACTIVE_ROOT ->
-            "当前未检测到活跃 Root。请先前往主页完成 Root 构建，随后即可使用「$featureTitle」；若设备已 Root 但尚未授权，也可前往管理器为 DashRoot 授权。"
+            "可能处于以下两种情况之一：\n1. 设备尚未 Root：请点击「前往主页」完成创生构建，随后即可使用「$featureTitle」；\n2. 设备已有 Root 但尚未给 DashRoot 授权：请点击「前往管理器」为 DashRoot 开启 Root 授权，返回后将自动重新检测。"
         access == MoreAccess.UNAUTHORIZED ->
             "检测到设备可能已存在 Root 环境，但 DashRoot 尚未获得授权。请在 Root 管理器中为 DashRoot 开启授权，返回后将自动重新检查。"
         access == MoreAccess.UNVERIFIED ->
             "本次 Root 权限与运行态检查未能完成，请稍后重新检查。"
         access == MoreAccess.UNSUPPORTED ->
-            "已获得 Root 授权，但未能确认受支持的活跃管理器（KernelSU / SukiSU Nova），暂无法进入「$featureTitle」。"
+            "已获得 Root 授权，但未能唯一确定当前运行的管理器分支。你可以直接手动确认当前管理器后继续。"
         else -> "正在核对设备活跃 Root 与 DashRoot 授权，请稍候。"
     }
 
@@ -178,6 +179,12 @@ internal fun MoreAccessGateDialog(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         GateActionButton("取消", primary = false, Modifier.weight(1f), onClick = onDismiss)
                         GateActionButton("重新检查", primary = true, Modifier.weight(1.25f), onClick = onRecheck)
+                    }
+                }
+                access == MoreAccess.UNSUPPORTED && onManualOverride != null -> {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GateActionButton("取消", primary = false, Modifier.weight(0.9f), onClick = onDismiss)
+                        GateActionButton("手动确认管理器", primary = true, Modifier.weight(1.4f), onClick = onManualOverride)
                     }
                 }
                 else -> {

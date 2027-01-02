@@ -17,7 +17,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -42,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -106,7 +108,8 @@ internal fun DashRootEntry(restoredInstance: Boolean) {
         else -> EntryScreen.FIRST_GUIDE
     }
     val appState = rememberSaveableStateHolder()
-    val currentDark = darkOverride ?: isSystemInDarkTheme()
+    // 默认白色浅色外观（不再自动跟随系统深色），用户仍可在设置页手动切换
+    val currentDark = darkOverride ?: false
     val backdrop = if (currentDark) Dark.bg else Light.bg
     val appTravel = with(LocalDensity.current) { 20.dp.roundToPx() }
 
@@ -239,8 +242,18 @@ private fun OnboardingJourney(
         else if (reviewing) onEnterApp()
         else (context as? Activity)?.finish()
     }
+    val configuration = LocalConfiguration.current
+    var orientationRecheckCount by remember { mutableIntStateOf(0) }
+    var landscapeHint by remember { mutableStateOf<String?>(null) }
+    var latestIsLandscape by remember { mutableStateOf(true) }
+
     fun next() {
         if (!isActive || finishing || (page == 3 && !accepted)) return
+        if (requiresLandscapeOnboardingGate(page) && !latestIsLandscape) {
+            orientationRecheckCount++
+            landscapeHint = "当前仍为竖屏，请将平板横过来后再继续"
+            return
+        }
         refreshPermissions()
         // 文件访问是硬前置；通知和设备校验都只提示、不拦截。
         if (page >= 2 && !permissions.files) {
@@ -318,35 +331,86 @@ private fun OnboardingJourney(
     )
 
     CompositionLocalProvider(LocalPalette provides palette) {
-        Column(
-            Modifier.fillMaxSize().background(palette.bg).statusBarsPadding().navigationBarsPadding()
+        BoxWithConstraints(
+            Modifier.fillMaxSize().background(palette.bg).statusBarsPadding().navigationBarsPadding(),
         ) {
-            OnboardingHeader(page)
-            OnboardingStage(
-                options, motion, page, accepted, { accepted = it }, expanded, { expanded = it },
-                introScroll, noticeScroll, doNotShowAgain,
-                onDoNotShowAgainChange = {
-                    if (!isActive || finishing) return@OnboardingStage
-                    doNotShowAgain = it
-                    if (reviewing) {
-                        val saved = store.read()
-                        store.save(saved.copy(completed = if (it) true else saved.completed, doNotShowAgain = it))
-                    } else store.save(snapshot())
+            val viewW = maxWidth.value
+            val viewH = maxHeight.value
+            val isLandscape = remember(viewW, viewH, configuration.orientation, orientationRecheckCount) {
+                val resOrientation = context.resources.configuration.orientation
+                isLandscapeViewport(viewW, viewH, resOrientation)
+            }
+            LaunchedEffect(isLandscape) {
+                latestIsLandscape = isLandscape
+                if (isLandscape) landscapeHint = null
+            }
+            val blockPortrait = requiresLandscapeOnboardingGate(page) && !isLandscape
+
+            AnimatedContent(
+                targetState = blockPortrait,
+                transitionSpec = {
+                    if (ValueAnimator.areAnimatorsEnabled()) {
+                        fadeIn(tween(240, easing = WizardMotion.EnterEasing)) togetherWith
+                            fadeOut(tween(160, easing = WizardMotion.ExitEasing))
+                    } else {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    }
                 },
-                onCredits = { showingCredits = true },
-                deviceVerification = deviceVerification,
-                onVerifyDevice = {
-                    deviceVerification = deviceVerification.copy(checking = true)
-                    verificationRequest++
-                },
-                permissions = permissions,
-                networkStatus = networkStatus,
-                workspaceError = workspaceError,
-                onRefreshPermissions = ::refreshPermissions,
-                modifier = Modifier.weight(1f).fillMaxSize()
-            )
-            val nextEnabled = onboardingNextEnabled(page, accepted, permissions.files)
-            OnboardingActionBar(page, nextEnabled, ::back, ::next)
+                label = "onboarding-landscape-gate",
+            ) { blocked ->
+                if (blocked) {
+                    OnboardingLandscapeGateScreen(
+                        isFinalPage = page == LAST_PAGE,
+                        viewportWidthDp = viewW.toInt(),
+                        viewportHeightDp = viewH.toInt(),
+                        recheckHint = landscapeHint,
+                        onRecheck = {
+                            orientationRecheckCount++
+                            val rechecked = isLandscapeViewport(
+                                viewW,
+                                viewH,
+                                context.resources.configuration.orientation,
+                            )
+                            latestIsLandscape = rechecked
+                            landscapeHint = if (rechecked) {
+                                null
+                            } else {
+                                "仍检测到竖屏（${viewW.toInt()} × ${viewH.toInt()} dp），请横向旋转设备或开启系统自动旋转"
+                            }
+                        },
+                    )
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        OnboardingHeader(page)
+                        OnboardingStage(
+                            options, motion, page, accepted, { accepted = it }, expanded, { expanded = it },
+                            introScroll, noticeScroll, doNotShowAgain,
+                            onDoNotShowAgainChange = {
+                                if (!isActive || finishing) return@OnboardingStage
+                                doNotShowAgain = it
+                                if (reviewing) {
+                                    val saved = store.read()
+                                    store.save(saved.copy(completed = if (it) true else saved.completed, doNotShowAgain = it))
+                                } else store.save(snapshot())
+                            },
+                            onCredits = { showingCredits = true },
+                            deviceVerification = deviceVerification,
+                            onVerifyDevice = {
+                                deviceVerification = deviceVerification.copy(checking = true)
+                                verificationRequest++
+                            },
+                            permissions = permissions,
+                            networkStatus = networkStatus,
+                            workspaceError = workspaceError,
+                            onRefreshPermissions = ::refreshPermissions,
+                            modifier = Modifier.weight(1f).fillMaxSize()
+                        )
+                        val nextEnabled = onboardingNextEnabled(page, accepted, permissions.files) &&
+                            (!requiresLandscapeOnboardingGate(page) || isLandscape)
+                        OnboardingActionBar(page, nextEnabled, ::back, ::next)
+                    }
+                }
+            }
         }
         if (page == 3 && isActive && showingCredits) DashRootCreditsDialog { showingCredits = false }
     }

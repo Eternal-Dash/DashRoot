@@ -102,6 +102,71 @@ internal data class SwapStep6Result(
     val detail: String,
 )
 
+internal object SwapTargetComponentPolicy {
+    /**
+     * 判断是否走应用内置正式版快路径（当前仅官方 KernelSU v3.3.2 完整内置）：
+     * 当云端无更新（含离线/检查失败或云端版本 <= 内置版本）时，直接复用内置同源 APK 与内嵌全系 LKM/ksuinit 的 libksud.so。
+     */
+    fun shouldUseBuiltin(spec: ManagerSpec, latestVersionCode: Long?): Boolean {
+        val builtinCode = spec.builtinVersionCode ?: return false
+        return spec.hasCompleteBuiltinApk && (latestVersionCode == null || latestVersionCode <= builtinCode)
+    }
+
+    /**
+     * 校验置换步骤 02 提取/准备好的目标管理器修补组件是否完备：
+     * - 内置 KernelSU 的官方 libksud.so 已将同源 LKM 与 ksuinit 内嵌在二进制中，无需外部独立文件；
+     * - 非内置（云端新版或其他 4 款云端管理器）按 updateSpec 严格核验外部同源 ksuinit / LKM。
+     */
+    fun validateComponents(
+        spec: ManagerSpec,
+        kmi: String,
+        usedBuiltinKsud: Boolean,
+        ksudReady: Boolean,
+        lkmReady: Boolean,
+        ksuinitReady: Boolean,
+    ): String? {
+        if (!ksudReady) return "未能获取有效的 ${spec.displayName} ARM64 ksud 二进制。"
+        if (usedBuiltinKsud) return null
+        val needsRemoteInit = spec.updateSpec?.ksuinitAssetName != null
+        if (needsRemoteInit && !ksuinitReady) {
+            return "${spec.displayName} 缺少同源 ksuinit 组件，请重新拉取。"
+        }
+        val needsRemoteLkm = spec.updateSpec?.lkmAssetPattern != null
+        if (needsRemoteLkm && !lkmReady) {
+            return "未找到适配 $kmi 的 ${spec.displayName} 同源内核模块（LKM），请确认上游是否支持该 KMI。"
+        }
+        return null
+    }
+
+    /** 构造 ksud boot-patch 参数：有完整显式外置组件时传 -m/-i，否则传 --kmi 由内置 ksud 内部匹配。 */
+    fun buildPatchArgs(
+        ksudPath: String,
+        srcPath: String,
+        outDirPath: String,
+        kmi: String,
+        lkmPath: String?,
+        ksuinitPath: String?,
+        needsRemoteInit: Boolean,
+    ): List<String> {
+        val useExplicit = !lkmPath.isNullOrBlank() && (!needsRemoteInit || !ksuinitPath.isNullOrBlank())
+        return buildList {
+            add(ksudPath)
+            add("boot-patch")
+            add("-b"); add(srcPath)
+            add("-o"); add(outDirPath)
+            add("--partition"); add("init_boot")
+            if (useExplicit) {
+                add("-m"); add(requireNotNull(lkmPath))
+                if (!ksuinitPath.isNullOrBlank()) {
+                    add("-i"); add(ksuinitPath)
+                }
+            } else if (kmi.isNotBlank()) {
+                add("--kmi"); add(kmi)
+            }
+        }
+    }
+}
+
 /**
  * 置换构建 6 步真实后端：
  * 01. 核验当前环境、核实 Root、初始化 TempFiles/SwapFile/{Outdated,Overwrite,Product}（已有则放弃）；
@@ -266,11 +331,9 @@ internal object SwapWorkers {
         val resolvedVersionCode: Long
 
         val builtinCode = spec.builtinVersionCode
-        val canUseBuiltin = spec.hasCompleteBuiltinApk &&
-            builtinCode != null &&
-            (latestRelease == null || latestRelease.versionCode == builtinCode)
+        var usedBuiltinKsud = SwapTargetComponentPolicy.shouldUseBuiltin(spec, latestRelease?.versionCode)
 
-        if (canUseBuiltin && builtinCode != null) {
+        if (usedBuiltinKsud && builtinCode != null) {
             onProgress("目标版本与本地内置正式版一致，正在本地验真并解包 ${spec.displayName}…")
             val local = resolveBuiltinManagerComponents(app, spec, builtinCode, kmi)
             resolvedApkFile = local.apkFile
@@ -301,7 +364,7 @@ internal object SwapWorkers {
             if (!bundleComplete) {
                 onProgress("正在联网拉取 ${spec.displayName} 官方正式版并核验 SHA-256…")
                 var lastEmit = 0L
-                val downloaded = ManagerUpdateRepository.downloadVerifiedBundle(
+                val downloadedResult = ManagerUpdateRepository.downloadVerifiedBundle(
                     context = app,
                     kind = spec.kind,
                     targetKmi = kmi,
@@ -313,51 +376,72 @@ internal object SwapWorkers {
                         val label = assetName.ifBlank { spec.displayName }
                         onProgress("正在下载并验真 $label（$pct%）…")
                     }
-                }.getOrElse { err ->
-                    error("联网拉取或验真 ${spec.displayName} 失败：${err.message ?: "网络或摘要校验异常"}")
                 }
-                bundle = downloaded
+                val downloaded = downloadedResult.getOrNull()
+                if (downloaded != null) {
+                    bundle = downloaded
+                } else if (spec.hasCompleteBuiltinApk && builtinCode != null) {
+                    // 云端网络异常时，若存在完整内置正式版（KernelSU），回退至本地内置验真组件
+                    onProgress("云端拉取受阻，正在回退至本地内置 ${spec.displayName} 正式版…")
+                    usedBuiltinKsud = true
+                } else {
+                    val err = downloadedResult.exceptionOrNull()
+                    error("联网拉取或验真 ${spec.displayName} 失败：${err?.message ?: "网络或摘要校验异常"}")
+                }
             }
 
-            val verified = checkNotNull(bundle) { "未能获取已验真的 ${spec.displayName} 安装包。" }
-            onProgress("正在本地解包并分析 ${spec.displayName} 的 ksud 与同源组件…")
-            resolvedApkFile = verified.apkFile
-            resolvedVersionCode = verified.release.versionCode
-            resolvedVersionName = verified.release.versionName.let {
-                if (it.startsWith("v", ignoreCase = true)) it else "v$it"
+            if (usedBuiltinKsud && builtinCode != null) {
+                val local = resolveBuiltinManagerComponents(app, spec, builtinCode, kmi)
+                resolvedApkFile = local.apkFile
+                resolvedKsudFile = local.ksudFile
+                resolvedKsudSha = local.ksudSha256
+                resolvedLkmFile = local.lkmFile
+                resolvedKsuinitFile = local.ksuinitFile
+                resolvedVersionName = spec.builtinVersionName?.let {
+                    if (it.startsWith("v", ignoreCase = true)) it else "v$it"
+                } ?: request.target.versionShort
+                resolvedVersionCode = builtinCode
+            } else {
+                val verified = checkNotNull(bundle) { "未能获取已验真的 ${spec.displayName} 安装包。" }
+                onProgress("正在本地解包并分析 ${spec.displayName} 的 ksud 与同源组件…")
+                resolvedApkFile = verified.apkFile
+                resolvedVersionCode = verified.release.versionCode
+                resolvedVersionName = verified.release.versionName.let {
+                    if (it.startsWith("v", ignoreCase = true)) it else "v$it"
+                }
+
+                val extractedFromApk = runCatching {
+                    val extractDir = File(app.filesDir, "swap-extract/${spec.id}-$resolvedVersionCode")
+                    KsuPackageExtractor.extractFromApk(verified.apkFile, extractDir, spec.cliNaming)
+                }.getOrNull()
+
+                resolvedKsudFile = verified.extractedKsudFile?.takeIf { it.isFile && KsudLocator.isValidElf64LittleEndian(it) }
+                    ?: extractedFromApk?.ksudFile?.takeIf { it.isFile && KsudLocator.isValidElf64LittleEndian(it) }
+                    ?: error("未能从 ${spec.displayName} 安装包中解包出有效 ARM64 ksud 二进制。")
+                resolvedKsudSha = verified.extractedKsudSha256?.takeIf { it.length == 64 } ?: sha256Of(resolvedKsudFile)
+
+                val repackedLkm = KsuPackageExtractor.extractRepackedLkmFromKsud(
+                    ksudFile = resolvedKsudFile,
+                    targetKmi = kmi,
+                    destDir = File(app.filesDir, "swap-extract/${spec.id}-$resolvedVersionCode-repacked"),
+                )
+                resolvedLkmFile = verified.lkmFile?.takeIf { it.isFile }
+                    ?: extractedFromApk?.lkmFilesByKmi?.get(kmi)?.takeIf { it.isFile }
+                    ?: repackedLkm
+                resolvedKsuinitFile = verified.ksuinitFile?.takeIf { it.isFile }
+                    ?: extractedFromApk?.ksuinitFile?.takeIf { it.isFile }
             }
-
-            val extractedFromApk = runCatching {
-                val extractDir = File(app.filesDir, "swap-extract/${spec.id}-$resolvedVersionCode")
-                KsuPackageExtractor.extractFromApk(verified.apkFile, extractDir, spec.cliNaming)
-            }.getOrNull()
-
-            resolvedKsudFile = verified.extractedKsudFile?.takeIf { it.isFile && KsudLocator.isValidElf64LittleEndian(it) }
-                ?: extractedFromApk?.ksudFile?.takeIf { it.isFile && KsudLocator.isValidElf64LittleEndian(it) }
-                ?: error("未能从 ${spec.displayName} 安装包中解包出有效 ARM64 ksud 二进制。")
-            resolvedKsudSha = verified.extractedKsudSha256?.takeIf { it.length == 64 } ?: sha256Of(resolvedKsudFile)
-
-            val repackedLkm = KsuPackageExtractor.extractRepackedLkmFromKsud(
-                ksudFile = resolvedKsudFile,
-                targetKmi = kmi,
-                destDir = File(app.filesDir, "swap-extract/${spec.id}-$resolvedVersionCode-repacked"),
-            )
-            resolvedLkmFile = verified.lkmFile?.takeIf { it.isFile }
-                ?: extractedFromApk?.lkmFilesByKmi?.get(kmi)?.takeIf { it.isFile }
-                ?: repackedLkm
-            resolvedKsuinitFile = verified.ksuinitFile?.takeIf { it.isFile }
-                ?: extractedFromApk?.ksuinitFile?.takeIf { it.isFile }
         }
 
-        val needsRemoteInit = spec.updateSpec?.ksuinitAssetName != null
-        if (needsRemoteInit) {
-            check(resolvedKsuinitFile?.isFile == true) {
-                "${spec.displayName} 缺少同源 ksuinit 组件，请重新拉取。"
-            }
-        }
-        check(resolvedLkmFile?.isFile == true || spec.updateSpec?.lkmAssetPattern == null) {
-            "未找到适配 $kmi 的 ${spec.displayName} 同源内核模块（LKM），请确认上游是否支持该 KMI。"
-        }
+        val componentError = SwapTargetComponentPolicy.validateComponents(
+            spec = spec,
+            kmi = kmi,
+            usedBuiltinKsud = usedBuiltinKsud,
+            ksudReady = resolvedKsudFile.isFile && KsudLocator.isValidElf64LittleEndian(resolvedKsudFile),
+            lkmReady = resolvedLkmFile?.isFile == true,
+            ksuinitReady = resolvedKsuinitFile?.isFile == true,
+        )
+        check(componentError == null) { componentError.orEmpty() }
 
         val updatedManifest = manifest.copy(
             targetVersionName = resolvedVersionName,
@@ -379,7 +463,9 @@ internal object SwapWorkers {
         val compSummary = buildList {
             add("ksud(${resolvedKsudSha.take(8)})")
             if (resolvedLkmFile?.isFile == true) add("LKM")
+            else if (usedBuiltinKsud) add("内嵌 LKM")
             if (resolvedKsuinitFile?.isFile == true) add("ksuinit")
+            else if (usedBuiltinKsud) add("内嵌 ksuinit")
         }.joinToString(" + ")
 
         JournalQueue.enqueue(app) {
@@ -1138,7 +1224,8 @@ internal object SwapWorkers {
     ): ExecResult {
         targetKsud.setReadable(true, false)
         targetKsud.setExecutable(true, false)
-        val argv = buildKsudArgs(targetKsud, srcInitBoot, outDir, kmi, lkmFile, ksuinitFile)
+        val needsRemoteInit = spec.updateSpec?.ksuinitAssetName != null
+        val argv = buildKsudArgs(targetKsud, srcInitBoot, outDir, kmi, lkmFile, ksuinitFile, needsRemoteInit)
         var res = execProcess(argv, 240_000L)
         if (res.execDenied) {
             res = execProcess(listOf("su", "-c", argv.joinToString(" ") { shellQuote(it) }), 240_000L)
@@ -1146,8 +1233,50 @@ internal object SwapWorkers {
         if (res.execDenied && lkmFile != null) {
             val bundled = (AndroidKsudLocator.locate(app, spec, KsudPolicy.BUNDLED_ONLY, allowPrAndCustomSigner = true) as? KsudResolution.Found)?.located?.file
             if (bundled != null && bundled.isFile) {
-                val hostArgv = buildKsudArgs(bundled, srcInitBoot, outDir, kmi, lkmFile, ksuinitFile)
+                val hostArgv = buildKsudArgs(bundled, srcInitBoot, outDir, kmi, lkmFile, ksuinitFile, needsRemoteInit)
                 res = execProcess(hostArgv, 240_000L)
+            }
+        }
+        // 跨分支切回兜底：若 Outdated/init_boot.img 含异构分支的 ramdisk 补丁导致直接 boot-patch 失败，
+        // 在隔离临时目录内先对副本尝试 boot-restore 剥离旧补丁，再执行目标 boot-patch（绝不修改 Outdated 原文件）。
+        if (!res.ok()) {
+            val restoreDir = File(outDir, ".restore-tmp")
+            if (restoreDir.exists()) restoreDir.deleteRecursively()
+            if (restoreDir.mkdirs()) {
+                try {
+                    val copySrc = File(restoreDir, "init_boot.img")
+                    copyStream(srcInitBoot, copySrc)
+                    val restoreArgv = listOf(targetKsud.absolutePath, "boot-restore", "-b", copySrc.absolutePath)
+                    var restoreRes = execProcess(restoreArgv, 120_000L)
+                    if (restoreRes.execDenied) {
+                        restoreRes = execProcess(
+                            listOf("su", "-c", restoreArgv.joinToString(" ") { shellQuote(it) }),
+                            120_000L,
+                        )
+                    }
+                    val restoredImg = restoreDir.listFiles()
+                        ?.filter { it.isFile && it.name.endsWith(".img") && it.name != copySrc.name }
+                        ?.maxByOrNull { it.lastModified() }
+                        ?: copySrc.takeIf { restoreRes.ok() && it.length() > 0L }
+                    if (restoreRes.ok() && restoredImg != null && restoredImg.isFile && restoredImg.length() > 0L) {
+                        outDir.listFiles()?.forEach { f ->
+                            if (f.isFile && f.name.endsWith(".img")) f.delete()
+                        }
+                        val retryArgv = buildKsudArgs(targetKsud, restoredImg, outDir, kmi, lkmFile, ksuinitFile, needsRemoteInit)
+                        var retryRes = execProcess(retryArgv, 240_000L)
+                        if (retryRes.execDenied) {
+                            retryRes = execProcess(
+                                listOf("su", "-c", retryArgv.joinToString(" ") { shellQuote(it) }),
+                                240_000L,
+                            )
+                        }
+                        if (retryRes.ok()) {
+                            res = retryRes
+                        }
+                    }
+                } finally {
+                    restoreDir.deleteRecursively()
+                }
             }
         }
         return res
@@ -1160,21 +1289,16 @@ internal object SwapWorkers {
         kmi: String,
         lkmFile: File?,
         ksuinitFile: File?,
-    ): List<String> = buildList {
-        add(ksud.absolutePath)
-        add("boot-patch")
-        add("-b"); add(src.absolutePath)
-        add("-o"); add(outDir.absolutePath)
-        add("--partition"); add("init_boot")
-        if (lkmFile != null) {
-            add("-m"); add(lkmFile.absolutePath)
-            if (ksuinitFile != null) {
-                add("-i"); add(ksuinitFile.absolutePath)
-            }
-        } else if (kmi.isNotBlank()) {
-            add("--kmi"); add(kmi)
-        }
-    }
+        needsRemoteInit: Boolean,
+    ): List<String> = SwapTargetComponentPolicy.buildPatchArgs(
+        ksudPath = ksud.absolutePath,
+        srcPath = src.absolutePath,
+        outDirPath = outDir.absolutePath,
+        kmi = kmi,
+        lkmPath = lkmFile?.absolutePath,
+        ksuinitPath = ksuinitFile?.absolutePath,
+        needsRemoteInit = needsRemoteInit,
+    )
 
     private fun execProcess(argv: List<String>, timeoutMs: Long): ExecResult {
         var proc: Process? = null

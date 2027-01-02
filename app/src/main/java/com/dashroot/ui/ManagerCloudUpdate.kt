@@ -118,6 +118,19 @@ internal data class ManagerRelease(
     val body: String? = null,
 )
 
+internal data class ManagerReleaseHistoryItem(
+    val tagName: String,
+    val title: String,
+    val versionName: String,
+    val versionCode: Long?,
+    val publishedAt: String?,
+    val htmlUrl: String?,
+    val body: String,
+    val apkSizeBytes: Long?,
+    val apkSha256Hex: String?,
+    val prerelease: Boolean = false,
+)
+
 /** Small bounded JSON reader. Reject duplicate keys, malformed escapes and trailing input. */
 private class ReleaseJsonReader(private val text: String) {
     private var pos = 0
@@ -128,6 +141,14 @@ private class ReleaseJsonReader(private val text: String) {
         val root = value(0)
         whitespace()
         require(root is Map<*, *> && pos == text.length)
+        return root
+    }
+
+    fun readArray(): List<*> {
+        require(text.length <= MAX_JSON_BYTES)
+        val root = value(0)
+        whitespace()
+        require(root is List<*> && pos == text.length)
         return root
     }
 
@@ -262,6 +283,56 @@ internal object ManagerReleaseParser {
             match.groupValues[1], code, main, modules.toMap(), init,
             body = (json["body"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
         )
+    }
+
+    /** 解析 GitHub `/releases?per_page=N` 历史发布时间轴列表（跳过 draft，宽容提取版本号与 APK 摘要）。 */
+    fun parseHistory(rawJson: String, spec: ManagerSpec): List<ManagerReleaseHistoryItem> {
+        val config = spec.updateSpec ?: return emptyList()
+        if (!spec.enabled || !config.enabled) return emptyList()
+        val arr = ReleaseJsonReader(rawJson).readArray()
+        return arr.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            if (obj["draft"] == true) return@mapNotNull null
+            val tag = (obj["tag_name"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val title = (obj["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: tag
+            val publishedAt = (obj["published_at"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val htmlUrl = (obj["html_url"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val body = (obj["body"] as? String)?.trim().orEmpty()
+            val prerelease = obj["prerelease"] == true
+
+            var matchedVerName: String? = null
+            var matchedVerCode: Long? = null
+            var apkSize: Long? = null
+            var apkSha: String? = null
+            val assets = obj["assets"] as? List<*>
+            if (assets != null) {
+                for (a in assets) {
+                    val map = a as? Map<*, *> ?: continue
+                    val name = map["name"] as? String ?: continue
+                    val m = config.releaseApkPattern.matchEntire(name)
+                    if (m != null) {
+                        matchedVerName = m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
+                        matchedVerCode = m.groupValues.getOrNull(2)?.toLongOrNull()
+                        apkSize = (map["size"] as? Long)?.takeIf { it > 0L }
+                        apkSha = (map["digest"] as? String)?.matchDigest()?.substringAfter(':')
+                        break
+                    }
+                }
+            }
+            val cleanVer = matchedVerName ?: tag.trimStart('v', 'V')
+            ManagerReleaseHistoryItem(
+                tagName = tag,
+                title = title,
+                versionName = cleanVer,
+                versionCode = matchedVerCode,
+                publishedAt = publishedAt,
+                htmlUrl = htmlUrl,
+                body = body,
+                apkSizeBytes = apkSize,
+                apkSha256Hex = apkSha,
+                prerelease = prerelease,
+            )
+        }
     }
 }
 
@@ -827,6 +898,47 @@ internal object ManagerUpdateRepository {
             } catch (e: Exception) {
                 Result.failure(e)
             }
+        }
+    }
+
+    private data class HistoryCache(
+        val items: List<ManagerReleaseHistoryItem>,
+        val fetchedAtMs: Long,
+    )
+
+    private val historyCache = java.util.concurrent.ConcurrentHashMap<ManagerKind, HistoryCache>()
+
+    /** 获取指定管理器的官方历史 Release 列表（复用镜像链回退，内存缓存 15 分钟）。 */
+    suspend fun fetchReleaseHistory(
+        context: Context,
+        kind: ManagerKind,
+        force: Boolean = false,
+    ): Result<List<ManagerReleaseHistoryItem>> = withContext(Dispatchers.IO) {
+        val spec = ManagerCatalog.spec(kind)
+        val config = spec.updateSpec
+        if (!spec.enabled || config == null || !config.enabled) {
+            return@withContext Result.failure(IllegalStateException("当前方案暂未接入云端发布记录"))
+        }
+        val now = System.currentTimeMillis()
+        val cached = historyCache[kind]
+        if (!force && cached != null && now - cached.fetchedAtMs in 0L..(15L * 60L * 1000L)) {
+            return@withContext Result.success(cached.items)
+        }
+        val url = "https://api.github.com/repos/${config.repository}/releases?per_page=15"
+        try {
+            val items = withFallback(METADATA_ROUTES) { route ->
+                request(route, url, metadata = true) { connection ->
+                    check(connection.responseCode == 200) { "HTTP ${connection.responseCode}" }
+                    val raw = connection.inputStream.use { it.readMetadata() }
+                    ManagerReleaseParser.parseHistory(raw, spec)
+                }
+            }
+            historyCache[kind] = HistoryCache(items, now)
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (cached != null) Result.success(cached.items) else Result.failure(e)
         }
     }
 

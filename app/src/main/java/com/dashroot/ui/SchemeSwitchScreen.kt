@@ -47,12 +47,10 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,9 +91,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 
 private val CrossEnterEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
@@ -149,13 +144,14 @@ private fun Modifier.modalLayer(visible: Boolean): Modifier = if (!visible) {
  */
 @Composable
 internal fun SchemeSwitchSubpage(
+    access: MoreAccessSnapshot,
+    envRevision: Int,
     device: DetectedDevice?,
     selectedTargetKind: ManagerKind?,
     onSelectedTargetKindChange: (ManagerKind?) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val requestSwitchyard = LocalRequestSchemeSwitch.current
@@ -174,8 +170,7 @@ internal fun SchemeSwitchSubpage(
         ManagerKind.FINASU to finaUpdateState,
     )
 
-    var envRevision by remember { mutableIntStateOf(0) }
-    var env by remember { mutableStateOf<SchemeSwitchEnvSnapshot?>(null) }
+    var env by remember(access, device) { mutableStateOf<SchemeSwitchEnvSnapshot?>(null) }
     var forceBuiltinFallback by remember(selectedTargetKind) { mutableStateOf(false) }
 
     var chamberOpen by remember { mutableStateOf(false) }
@@ -202,18 +197,8 @@ internal fun SchemeSwitchSubpage(
         else chamber.animateTo(target, tween(if (chamberOpen) 400 else 240, easing = WizardMotion.EnterEasing))
     }
 
-    DisposableEffect(owner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                envRevision++
-            }
-        }
-        owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer) }
-    }
-
-    LaunchedEffect(envRevision, device) {
-        env = SchemeSwitchRepository.loadEnvironment(context.applicationContext, device)
+    LaunchedEffect(envRevision, device, access) {
+        env = SchemeSwitchRepository.loadEnvironment(context.applicationContext, device, access)
     }
 
     // 打开目标选择空间时，并发轻触全部 5 款管理器的官方发布元数据刷新（命中缓存零等待）
@@ -251,26 +236,9 @@ internal fun SchemeSwitchSubpage(
         }
     }
 
-    val snapshot = env ?: remember(device) {
-        SchemeSwitchEnvSnapshot(
-            deviceName = device?.name?.ifBlank { "Lenovo Y700 四代" } ?: "Lenovo Y700 四代",
-            deviceModel = device?.model?.ifBlank { android.os.Build.MODEL.orEmpty() } ?: "TB322FC",
-            systemLabel = device?.system?.ifBlank { "Android ${android.os.Build.VERSION.RELEASE}" } ?: "Android",
-            kernelShort = shortKernelRelease(device?.kernelRelease),
-            kernelFull = device?.kernelRelease.orEmpty(),
-            kmiLabel = "android15-6.6",
-            slot = device?.runningSlot,
-            slotLabel = device?.runningSlot?.let { "${it.label} 槽" } ?: "读取中",
-            bootloader = BootloaderEvaluation(BootloaderLockState.UNVERIFIED, "正在核验", emptyList()),
-            rootState = ContinuityRootState.UNCHECKED,
-            rootActiveInKernel = false,
-            activeKind = ManagerKind.KERNELSU,
-            activeKindConfirmed = false,
-            activeInstalled = false,
-            activeInspection = null,
-            ksuInspection = null,
-            novaInspection = null,
-        )
+    val snapshot = env ?: run {
+        Text("正在核对当前方案…", color = P.sub)
+        return
     }
 
     // 活跃方案确认或变化时，若当前已选目标与活跃方案撞车则自动清空
@@ -342,6 +310,7 @@ internal fun SchemeSwitchSubpage(
     }
 
     fun triggerSwitchyard() {
+        if (!access.allowed) return
         val info = targetInfo ?: return
         if (!SchemeSwitchRepository.isTargetSelectable(snapshot, info.spec.kind)) return
         if (flightKind != null || switchyardActive || chamberOpen || detailSheet != null) return
@@ -357,9 +326,10 @@ internal fun SchemeSwitchSubpage(
         LocalTextStyle provides LocalTextStyle.current.copy(lineHeight = TextUnit.Unspecified),
     ) {
         Column(Modifier.fillMaxSize()) {
-            // 顶栏：返回按钮 + 标题「方案切换」+ CROSS 标签 + 右侧三阶段指示器
+            // 顶栏：返回按钮 + 标题「置换构建」+ CROSS 标签 + 副标题 + 独立「不是你的管理器？」胶囊 + 右侧三阶段指示器
             SchemeSwitchHeader(
                 phase = currentPhase,
+                access = access,
                 onBack = {
                     when {
                         detailSheet != null -> detailSheet = null
@@ -372,7 +342,7 @@ internal fun SchemeSwitchSubpage(
                 },
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             // 主体工作台：宽屏严格 180° 中心错位四卡；窄屏垂直错落栈
             BoxWithConstraints(
@@ -487,7 +457,7 @@ internal fun SchemeSwitchSubpage(
                                         onSelectedTargetKindChange(null)
                                         forceBuiltinFallback = false
                                     },
-                                    onStartBuild = ::triggerSwitchyard,
+                                    onStartBuild = if (access.allowed) ::triggerSwitchyard else null,
                                     modifier = Modifier
                                         .offset(x = cx - ov, y = cy + hgy)
                                         .size(width = bw, height = ch)
@@ -578,7 +548,7 @@ internal fun SchemeSwitchSubpage(
                                 onSelectedTargetKindChange(null)
                                 forceBuiltinFallback = false
                             },
-                            onStartBuild = ::triggerSwitchyard,
+                            onStartBuild = if (access.allowed) ::triggerSwitchyard else null,
                             modifier = Modifier.fillMaxWidth().height(218.dp).crossMotion(entrance, bridge, 250, 1),
                         )
                         TargetManagerInfoCard(
@@ -625,6 +595,7 @@ internal fun SchemeSwitchSubpage(
 @Composable
 private fun SchemeSwitchHeader(
     phase: SchemeSwitchPhase,
+    access: MoreAccessSnapshot,
     onBack: () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -637,7 +608,7 @@ private fun SchemeSwitchHeader(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     MoreBackButton(onClick = onBack)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -661,6 +632,8 @@ private fun SchemeSwitchHeader(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Spacer(Modifier.height(2.dp))
+                        ManagerIdentityCorrectionPill(snapshot = access)
                     }
                 }
                 CrossPhaseStepper(phase = phase)
@@ -668,16 +641,18 @@ private fun SchemeSwitchHeader(
         } else {
             Row(
                 Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
                     modifier = Modifier.weight(1f).padding(end = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    MoreBackButton(onClick = onBack)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Box(Modifier.padding(top = 2.dp)) {
+                        MoreBackButton(onClick = onBack)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -701,9 +676,13 @@ private fun SchemeSwitchHeader(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Spacer(Modifier.height(3.dp))
+                        ManagerIdentityCorrectionPill(snapshot = access)
                     }
                 }
-                CrossPhaseStepper(phase = phase)
+                Box(Modifier.padding(top = 4.dp)) {
+                    CrossPhaseStepper(phase = phase)
+                }
             }
         }
     }
@@ -1504,7 +1483,7 @@ private fun TargetManagerDarkCard(
     onSocketPositioned: (LayoutCoordinates) -> Unit,
     onOpenChamber: () -> Unit,
     onClearTarget: () -> Unit,
-    onStartBuild: () -> Unit,
+    onStartBuild: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val isDark = P == Dark
@@ -1522,7 +1501,7 @@ private fun TargetManagerDarkCard(
     val roleSp = (12.5f * scale).coerceIn(11f, 13f).sp
 
     val isVacant = targetSpec == null
-    val canLaunch = targetInfo != null && loadStatus == SchemeTargetLoadStatus.READY
+    val canLaunch = onStartBuild != null && targetInfo != null && loadStatus == SchemeTargetLoadStatus.READY
 
     val darkBrush = remember(isDark, isVacant) {
         if (isVacant) {
@@ -1688,10 +1667,10 @@ private fun TargetManagerDarkCard(
                             DarkGhostPill("更换目标", subtle = false, scale = scale, onClick = onOpenChamber)
                         }
                         WhiteCapsuleCta(
-                            label = "置换构建",
+                            label = if (onStartBuild == null) "仅供对照" else "置换构建",
                             enabled = canLaunch,
                             scale = scale,
-                            onClick = onStartBuild,
+                            onClick = { onStartBuild?.invoke() },
                         )
                     }
                 }

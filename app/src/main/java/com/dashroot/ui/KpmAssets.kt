@@ -29,11 +29,13 @@ internal object KpmAssets {
 
     const val LIB_MAGISKBOOT = "libmagiskboot.so"
     const val LIB_KPTOOLS = "libkptools.so"
+    const val LIB_KPATCH = "libkpatch.so"
     const val KPIMG_ASSET = "kpm/kpimg"
     const val MODULE_ZIP_ASSET = "kpm/KPatch-Next-Module.zip"
 
     const val LIB_MAGISKBOOT_SHA256 = "4c480c9ffc51b4b9d8c3760bb188fd1eb73972a90983963ef791bca6faa65d6c"
     const val LIB_KPTOOLS_SHA256 = "aced6809a27e61604934349396de33fc98c91ad8b0b3c10959750e1956a63660"
+    const val LIB_KPATCH_SHA256 = "d6a654816f11c8d297ca59aaace9c61537238f26191738c14610d2dcf39bf3b0"
     const val KPIMG_SHA256 = "943ce69cb00ed7aaff988da9a3fdda89004ba813b2c30aa4a843c642542d4cde"
     const val MODULE_ZIP_SHA256 = "ad4802ef34dd564d3935f07f5d4c8298535ffe2dd8b64dfd30e2036709995039"
 }
@@ -57,13 +59,30 @@ internal object KpmPatchPolicy {
         return null
     }
 
+    internal enum class KernelPatchState {
+        UNPATCHED,
+        PATCHED,
+        UNKNOWN,
+    }
+
+    /** 三态解析 `kptools -i kernel -l` 输出，避免空输出或异常格式被误判。 */
+    fun parseKernelPatchState(listOutput: String): KernelPatchState {
+        var sawFalse = false
+        for (raw in listOutput.lineSequence()) {
+            val line = raw.trim()
+            if (line.equals("patched=true", ignoreCase = true)) return KernelPatchState.PATCHED
+            if (line.equals("patched=false", ignoreCase = true)) sawFalse = true
+        }
+        return if (sawFalse) KernelPatchState.UNPATCHED else KernelPatchState.UNKNOWN
+    }
+
     /** 校验 `kptools -i kernel -l` 是否确认已修补 (`patched=true`)。 */
     fun isKernelPatched(listOutput: String): Boolean =
-        listOutput.lineSequence().any { it.trim().equals("patched=true", ignoreCase = true) }
+        parseKernelPatchState(listOutput) == KernelPatchState.PATCHED
 
     /** 校验 `kptools -i kernel -l` 是否确认尚未修补。 */
     fun isKernelUnpatched(listOutput: String): Boolean =
-        !isKernelPatched(listOutput)
+        parseKernelPatchState(listOutput) == KernelPatchState.UNPATCHED
 
     /** 校验模块安装后的 `module.prop` 核验输出。 */
     fun verifyInstalledModuleProp(propText: String): Boolean =

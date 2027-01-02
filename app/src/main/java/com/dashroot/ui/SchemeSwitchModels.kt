@@ -7,9 +7,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -45,6 +43,7 @@ internal data class SchemeSwitchEnvSnapshot(
     val rootActiveInKernel: Boolean,
     val activeKind: ManagerKind,
     val activeKindConfirmed: Boolean = true,
+    val detectionSource: DetectionSource = DetectionSource.AMBIGUOUS_UNCONFIRMED,
     val activeInstalled: Boolean,
     val activeInspection: ManagerInspection?,
     val ksuInspection: ManagerInspection?,
@@ -60,6 +59,7 @@ internal data class SchemeSwitchEnvSnapshot(
     val activeVersionShort: String
         get() {
             val ins = activeInspection
+            if (ins?.status == ManagerInstallStatus.QUERY_RESTRICTED) return "查询受限"
             if (!activeInstalled || ins == null) return "未安装"
             val name = ins.installedVersionName?.trim().orEmpty()
             return when {
@@ -72,6 +72,7 @@ internal data class SchemeSwitchEnvSnapshot(
     val activeVersionFull: String
         get() {
             val ins = activeInspection
+            if (ins?.status == ManagerInstallStatus.QUERY_RESTRICTED) return "查询受限"
             if (!activeInstalled || ins == null) return "未安装"
             val code = ins.installedVersionCode?.let { " ($it)" }.orEmpty()
             return "$activeVersionShort$code"
@@ -79,6 +80,7 @@ internal data class SchemeSwitchEnvSnapshot(
 
     val activeStatusPill: String
         get() = when {
+            !activeKindConfirmed || detectionSource == DetectionSource.MANUAL_OVERRIDE -> detectionSource.label
             rootGranted && slot != null -> "已激活 · ${slot.label} 槽"
             rootGranted -> "已激活 · Root 可用"
             rootActiveInKernel && slot != null -> "内核已激活 · ${slot.label} 槽"
@@ -189,35 +191,19 @@ internal object SchemeSwitchRepository {
     suspend fun loadEnvironment(
         context: Context,
         deviceHint: DetectedDevice?,
-    ): SchemeSwitchEnvSnapshot = withContext(Dispatchers.IO) {
+        access: MoreAccessSnapshot? = null,
+    ): SchemeSwitchEnvSnapshot? = withContext(Dispatchers.IO) {
+        val accessSnap = access ?: MoreAccessPolicy.inspect(context)
+        val activeInspection = accessSnap.installedInspection ?: return@withContext null
         val baseDevice = deviceHint ?: readDeviceFacts(context)
         val runningSlot = baseDevice.runningSlot ?: readRunningSlot().slot
         val kmi = detectDeviceKmiQuick() ?: shortKernelRelease(baseDevice.kernelRelease)
-        val allInspections = ManagerCatalog.enabledSpecs.associate { spec ->
-            spec.kind to inspectManager(context, spec)
-        }
+        val allInspections = accessSnap.inspectionsByKind
         val ksuIns = allInspections[ManagerKind.KERNELSU]
         val novaIns = allInspections[ManagerKind.SUKISU_NOVA]
 
         val blProps = ContinuityEnvChecker.collectBootloaderProps()
         val blEval = ContinuityEnvChecker.evaluateBootloaderState(blProps)
-        val accessSnap = MoreAccessPolicy.inspect(context)
-        val rootProbe = when (accessSnap.access) {
-            MoreAccess.GRANTED, MoreAccess.UNSUPPORTED -> ContinuityRootState.GRANTED
-            MoreAccess.UNAUTHORIZED -> ContinuityRootState.NEEDS_AUTH
-            MoreAccess.NO_ACTIVE_ROOT -> ContinuityRootState.NEEDS_AUTH
-            MoreAccess.UNVERIFIED -> ContinuityRootState.CHECK_FAILED
-            MoreAccess.CHECKING -> ContinuityRootState.UNCHECKED
-        }
-        val kernelModuleActive = rootProbe == ContinuityRootState.GRANTED || hasKernelSuModuleLoaded()
-
-        val firstPresent = allInspections.values.firstOrNull { isManagerPresent(it) }
-        val detectedActiveKind = accessSnap.inspection?.spec?.kind ?: firstPresent?.spec?.kind
-        val activeKind = detectedActiveKind ?: ManagerKind.KERNELSU
-        val activeKindConfirmed = detectedActiveKind != null
-        val activeInspection = accessSnap.inspection ?: allInspections[activeKind]
-        val activeInstalled = isManagerPresent(activeInspection)
-
         SchemeSwitchEnvSnapshot(
             deviceName = baseDevice.name.ifBlank { "Lenovo Y700 四代" },
             deviceModel = baseDevice.model.ifBlank { android.os.Build.MODEL.orEmpty().ifBlank { "TB322FC" } },
@@ -228,11 +214,12 @@ internal object SchemeSwitchRepository {
             slot = runningSlot,
             slotLabel = runningSlot?.let { "${it.label} 槽" } ?: "槽位待识别",
             bootloader = blEval,
-            rootState = rootProbe,
-            rootActiveInKernel = kernelModuleActive,
-            activeKind = activeKind,
-            activeKindConfirmed = activeKindConfirmed,
-            activeInstalled = activeInstalled,
+            rootState = accessSnap.rootState,
+            rootActiveInKernel = accessSnap.rootState == ContinuityRootState.GRANTED || accessSnap.activeEvidence,
+            activeKind = activeInspection.spec.kind,
+            activeKindConfirmed = accessSnap.activeKindConfirmed,
+            detectionSource = accessSnap.detectionSource,
+            activeInstalled = isManagerPresent(activeInspection),
             activeInspection = activeInspection,
             ksuInspection = ksuIns,
             novaInspection = novaIns,
@@ -249,39 +236,6 @@ internal object SchemeSwitchRepository {
         return inspection.status != ManagerInstallStatus.MISSING &&
             inspection.status != ManagerInstallStatus.QUERY_RESTRICTED
     }
-
-    private fun detectActiveManagerKind(
-        rootGranted: Boolean,
-        ksuInstalled: Boolean,
-        novaInstalled: Boolean,
-    ): ManagerKind? {
-        if (rootGranted) {
-            val out = runCatching {
-                val proc = ProcessBuilder(
-                    "su",
-                    "-c",
-                    "(/data/adb/ksud --version || /data/adb/ksu/bin/ksud --version || true) 2>&1",
-                ).redirectErrorStream(true).start()
-                if (!proc.waitFor(1200, TimeUnit.MILLISECONDS)) {
-                    proc.destroyForcibly()
-                    null
-                } else {
-                    proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                }
-            }.getOrNull().orEmpty().lowercase(Locale.ROOT)
-            if (out.contains("sukisu") || out.contains("nova")) return ManagerKind.SUKISU_NOVA
-            if (out.contains("ksud") && ksuInstalled) return ManagerKind.KERNELSU
-        }
-        return when {
-            ksuInstalled -> ManagerKind.KERNELSU
-            novaInstalled -> ManagerKind.SUKISU_NOVA
-            else -> null
-        }
-    }
-
-    private fun hasKernelSuModuleLoaded(): Boolean = runCatching {
-        File("/proc/modules").takeIf { it.canRead() }?.readText()?.contains("kernelsu") == true
-    }.getOrDefault(false)
 
     /** 基于真实 ManagerUpdateState 或内置包元数据构造目标方案对照信息。 */
     fun buildTargetInfo(
